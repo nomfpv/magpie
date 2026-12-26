@@ -43,7 +43,7 @@ pub struct Worth {
 
 const DAY: f64 = 86_400.0;
 /// How far the learned model is followed; the rest is left to the neighbours. Measured with `bench` in state.rs.
-const MODEL: f64 = 0.7;
+const MODEL: f64 = 0.5;
 /// Asked is not paid: what private sellers let go on average.
 const ASKED_TO_PAID: f64 = 0.95;
 

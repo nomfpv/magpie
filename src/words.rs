@@ -184,31 +184,66 @@ pub fn storage(title: &str) -> Option<u32> {
 }
 
 const BROKEN: &[&str] = &["defekt", "defekte", "defekter", "defektes", "kaputt", "bastler", "ersatzteile", "ersatzteilspender", "displaybruch", "displayschaden", "wasserschaden",
-    "panelschaden", "sturzschaden", "gebrochen", "gerissen", "funktionslos", "ausschlachten", "reparaturbeduerftig", "displayriss", "fehlerhaft", "teildefekt"];
+    "panelschaden", "sturzschaden", "gebrochen", "gerissen", "funktionslos", "ausschlachten", "reparaturbeduerftig", "displayriss", "fehlerhaft", "teildefekt", "gesperrt"];
 const NOT: &[&str] = &["nicht", "kein", "keine", "keinerlei", "keinen", "ohne", "nie", "weder", "nichts", "null"];
 
-/// The word that says it is broken. "keine Defekte" does not count.
+/// Something that belongs to it and can be broken while the thing itself still does its work.
+const SIDE: &[&str] = &["akku", "batterie", "controller", "karton", "verpackung", "aufkleber", "lack", "usb", "port", "schlauch", "milchaufschaeumer", "kamera", "kameraglas", "rueckseite", "hinten", "fernbedienung", "netzteil",
+    "ladekabel", "kabel", "tastatur", "armlehne", "seitenteils", "seitenteil", "lautsprecher", "mikrofon", "mikrophone", "mikrofone", "aufsatz", "filter", "griff", "standfuss", "luefter", "taste", "scharnier"];
+
+/// The word that says it is broken. "keine Defekte" does not count, "Akku defekt" is only a flaw.
 pub fn broken(title: &str, text: &str) -> Option<&'static str> {
-    for s in [title, text] {
+    defect(title, text).filter(|d| !d.1).map(|d| d.0)
+}
+
+/// The worst that is said, and whether it is only something at the side.
+fn defect(title: &str, text: &str) -> Option<(&'static str, bool)> {
+    let mut small = None;
+    for (place, s) in [title, text].into_iter().enumerate() {
         let t = tokens(s);
         for (i, w) in t.iter().enumerate() {
             let Some(hit) = BROKEN.iter().find(|b| w == *b || (b.len() > 8 && w.starts_with(*b))) else { continue };
-            let denied = t[i.saturating_sub(3)..i].iter().any(|p| NOT.contains(&p.as_str()));
+            // "nichts ist kaputt oder gebrochen"
+            let far = if i > 0 && matches!(t[i - 1].as_str(), "oder" | "und" | "noch") { 5 } else { 3 };
+            let denied = t[i.saturating_sub(far)..i].iter().any(|p| NOT.contains(&p.as_str()) || p == "nix");
             // "Ersatz, da der alte defekt war": the seller's reason, not this thing
-            let other = t[i.saturating_sub(4)..i].iter().any(|p| matches!(p.as_str(), "alte" | "alter" | "altes" | "vorherige" | "falls" | "wenn"));
-            if !denied && !other {
-                return Some(hit);
+            let other = t[i.saturating_sub(4)..i].iter().any(|p| matches!(p.as_str(), "alte" | "alter" | "altes" | "vorherige" | "falls" | "wenn" | "eventuell" | "bei"))
+                || t.get(i + 1).is_some_and(|n| n == "war" || n == "waren") || (i > 0 && t[i - 1] == "war");
+            // "voll funktionsfähig, auch für Bastler"
+            let idea = matches!(*hit, "bastler" | "ersatzteile" | "ersatzteilspender") && (t[i.saturating_sub(3)..i].iter().any(|p| p == "auch") || tokens(title).iter().any(|w| w.starts_with("funktionsf")));
+            if denied || other || idea {
+                continue;
+            }
+            let side = |w: &String| SIDE.contains(&w.as_str());
+            let after = &t[i + 1..(i + 9).min(t.len())];
+            let but = after.iter().any(|w| matches!(w.as_str(), "sonst" | "ansonsten" | "aber")) && after.iter().any(|w| w.starts_with("funktion") || matches!(w.as_str(), "einwandfrei" | "einwandfreien" | "top" | "perfekt" | "tadellos"));
+            let near = t[i.saturating_sub(3)..i].iter().any(side) || (!matches!(*hit, "defekt" | "kaputt") && t.get(i + 1).is_some_and(side));
+            if (near || but) && !matches!(*hit, "bastler" | "ersatzteile" | "ersatzteilspender" | "ausschlachten" | "wasserschaden") {
+                small = small.or(Some(*hit));
+            } else if place == 1 || !near {
+                return Some((hit, false));
+            } else {
+                small = small.or(Some(*hit));
             }
         }
         for (words, say) in [(&["geht", "nicht", "an"][..], "geht nicht an"), (&["ohne", "funktion"], "ohne Funktion"), (&["funktioniert", "nicht"], "funktioniert nicht"),
             (&["an", "bastler"], "an Bastler"), (&["startet", "nicht"], "startet nicht"), (&["streifen", "im", "bild"], "Streifen im Bild"), (&["icloud", "gesperrt"], "gesperrt"), (&["icloud", "sperre"], "gesperrt")]
         {
-            if t.windows(words.len()).any(|w| w.iter().zip(words).all(|(a, b)| a == b)) {
-                return Some(say);
+            if let Some(i) = t.windows(words.len()).position(|w| w.iter().zip(words).all(|(a, b)| a == b)) {
+                // "keine iCloud-Sperre", "iCloud Sperre gelöscht"
+                let gone = t.get(i + words.len()).is_some_and(|w| matches!(w.as_str(), "geloescht" | "entfernt" | "raus" | "aufgehoben" | "frei" | "deaktiviert" | "nein" | "keine"));
+                if gone || (words[0] != "ohne" && t[i.saturating_sub(3)..i].iter().any(|w| NOT.contains(&w.as_str()))) {
+                    continue;
+                }
+                if t[i.saturating_sub(3)..i].iter().any(|w| SIDE.contains(&w.as_str())) {
+                    small = small.or(Some(say));
+                } else {
+                    return Some((say, false));
+                }
             }
         }
     }
-    None
+    small.map(|s| (s, true))
 }
 
 /// Works, but not as it should. Found in the small print of most "bargains".
@@ -223,6 +258,9 @@ const MARKS: &[(&str, &str)] = &[("kratzer", "Kratzer"), ("delle", "Delle"), ("m
 /// What the seller admits: the word for it, and how much of the price is left.
 pub fn flaw(title: &str, text: &str) -> Option<(&'static str, f64)> {
     let t = tokens(&format!("{title} . {text}"));
+    if let Some((_, true)) = defect(title, text) {
+        return Some(("ein Teil ist defekt (Akku, Anschluss oder Ähnliches)", 0.7));
+    }
     let admits = |list: &'static [(&str, &str)]| {
         t.iter().enumerate().find_map(|(i, w)| {
             let hit = list.iter().find(|(k, _)| w.starts_with(k) || (k.len() > 5 && w.contains(k)))?;
@@ -244,12 +282,13 @@ const PARTS: &[&str] = &["huelle", "huellen", "case", "cover", "schutzhuelle", "
     "tvhalterung", "standfuss", "standfuesse", "staender", "mainboard", "motherboard", "tcon", "backlight", "powerboard", "ersatzteil", "ersatzteile", "karton", "leerkarton", "originalverpackung", "verpackung", "anleitung",
     "bedienungsanleitung", "adapter", "kabel", "armband", "ersatzakku", "gehaeuse", "dockingstation", "kopfpolster", "ohrpolster", "aufkleber", "poster", "schrank", "lowboard", "sideboard", "sessel",
     "kuehler", "kuehlkoerper", "backplate", "wasserblock", "waterblock", "luefter", "riser", "tisch", "kommode", "regal", "moebel", "attrappe", "dummy", "reparatur", "wartung", "reparaturservice",
+    "rueckglas", "akkudeckel", "replicator", "portreplikator", "docstation", "mount", "kugellager", "praesentationsbox", "leer",
 ];
-const WITH: &[&str] = &["inkl", "inklusive", "incl", "mit", "samt", "plus", "und", "nebst", "zzgl", "ohne", "integriertem", "ink"];
+const WITH: &[&str] = &["m", "inkl", "inklusive", "incl", "mit", "samt", "plus", "und", "nebst", "zzgl", "ohne", "integriertem", "ink", "viel", "viele", "vielen", "neuer", "neuem"];
 
 /// These are sold alone as often as together with the thing: "PS5 Controller", but also "PS5 2 Controller 3 Spiele".
 const EXTRAS: &[&str] = &["controller", "gamepad", "dualsense", "headset", "spiel", "spiele", "game", "games", "laufwerk", "drive", "dock", "stift", "eingabestift", "palmrest", "tastatur", "faceplate", "faceplates", "ladestation",
-    "lenkrad", "joystick", "akku", "batterie", "ram", "festplatte", "ssd", "buersten", "filter", "duese", "aufsatz", "ladeschale", "steelbook", "steering", "joycon", "ersatzfilter", "sattel", "laufrad", "laufraeder", "laufradsatz", "reifen", "bezug", "kissen"];
+    "lenkrad", "joystick", "akku", "batterie", "ram", "festplatte", "ssd", "buersten", "filter", "duese", "aufsatz", "ladeschale", "steelbook", "steering", "joycon", "ersatzfilter", "zubehoer", "behaelter", "buerste", "reinigung", "entkalker", "reiniger", "umbau", "sattel", "laufrad", "laufraeder", "laufradsatz", "reifen", "bezug", "kissen"];
 /// Words that say the whole thing is there.
 const WHOLE: &[&str] = &["konsole", "bundle", "komplett", "komplettset", "set", "paket", "edition", "digital", "disc", "disk", "laptop", "notebook", "fernseher", "rennrad", "fahrrad", "staubsauger", "akkustaubsauger", "maschine", "vollautomat", "kaffeevollautomat", "sofa", "couch"];
 
@@ -258,15 +297,73 @@ fn extra(t: &[String], asked: &[String], title: &str) -> Option<&'static str> {
         return None;
     }
     t.iter().enumerate().find_map(|(i, w)| {
-        let hit = EXTRAS.iter().find(|e| w == *e)?;
-        let along = t[i.saturating_sub(3)..i].iter().any(|p| WITH.contains(&p.as_str())) || i > 0 && (t[i - 1].len() <= 2 && t[i - 1].parse::<u32>().is_ok_and(|n| n > 1 && n < 5) && i > 1 && is_named(&t[..i - 1], asked) || matches!(t[i - 1].as_str(), "zwei" | "drei" | "viele"));
+        // "Fugendüse", "Vormotorfilter", "Rennlenkrad" are also these
+        let ends = |e: &str| matches!(e, "duese" | "filter" | "buerste" | "behaelter" | "zubehoer" | "aufsatz" | "lenkrad" | "headset") && w.ends_with(e);
+        let hit = EXTRAS.iter().find(|e| w == *e || ends(e))?;
+        // "Akku 91 %", "78 % Akku", "Akku neu": how the battery is doing; "Akku-Stielsauger": what it runs on
+        let state = |w: &String| w.trim_end_matches("prozent").parse::<u32>().is_ok_and(|n| (60..=100).contains(&n));
+        if matches!(*hit, "akku" | "batterie") && i > 0 && t[..i].iter().any(|w| asked.contains(w))
+            && (t.get(i + 1).is_some_and(|w| state(w) || w == "kapazitaet" || w == "zustand" || w.ends_with("sauger")) || (i > 1 && state(&t[i - 1]) && !asked.contains(&t[i - 1])))
+        {
+            return None;
+        }
+        // behind the full name of a model it is what comes along: "Dyson V10 Absolute Zubehör"
+        if (*hit == "zubehoer" && w == hit || i > 0 && t[i - 1] == "neue") && t[..i].iter().any(|w| is_model(w)) {
+            return None;
+        }
+        // "32 RAM" is how much of it is in there
+        if *hit == "ram" && i > 0 && t[i - 1].parse::<u32>().is_ok() || w == "zahnbuerste" {
+            return None;
+        }
+        // "PS4 und PS5 Spiele": this "und" does not follow the thing
+        let with = |j: usize| WITH.contains(&t[j].as_str()) && (!matches!(t[j].as_str(), "und" | "plus") || is_named(&t[..j], asked));
+        let along = (i.saturating_sub(3)..i).any(with) || comes_along(t, i, asked) || i > 0 && !(i > 1 && t[i - 2] == "thunderbolt") && (t[i - 1].len() <= 2 && t[i - 1].parse::<u32>().is_ok_and(|n| n > 0 && n < 9) && i > 1 && is_named(&t[..i - 1], asked) || matches!(t[i - 1].as_str(), "zwei" | "drei" | "viele"));
         (!along && !asked.contains(w)).then_some(*hit)
     })
 }
 
+/// "PlayStation 5 mit SteelSeries Arctis Nova 1 Headset": the thing in full, then "mit", then whatever.
+fn comes_along(t: &[String], i: usize, asked: &[String]) -> bool {
+    (1..i).any(|j| matches!(t[j].as_str(), "mit" | "inkl" | "inklusive" | "incl" | "samt" | "nebst") && is_named(&t[..j], asked))
+}
+
+/// Ends like "Tisch" and is none.
+fn adjective(w: &str) -> bool {
+    ["optisch", "aktisch", "matisch", "atisch", "etisch", "istisch", "antisch", "identisch", "authentisch", "otisch", "utisch"].iter().any(|e| w.ends_with(e))
+}
+
+/// A sofa sold with its armchairs, or by a furniture shop, is still a sofa. "Couch Tisch" is a table.
+fn seat_too(t: &[String], asked: &[String], part: &str) -> bool {
+    let seat = |w: &String| matches!(w.as_str(), "sofa" | "couch" | "schlafsofa" | "wohnlandschaft" | "ecksofa" | "bett");
+    let piece = |w: &String| ["tisch", "sessel", "schrank", "regal", "kommode", "sideboard", "hocker"].iter().any(|p| w.ends_with(p));
+    let set = t.iter().any(|w| w == "set" || w == "garnitur");
+    asked.iter().any(seat) && matches!(part, "moebel" | "sessel" | "tisch") && !t.iter().any(|w| w.ends_with("reinigung"))
+        && (0..t.len()).any(|j| seat(&t[j]) && (set || part != "tisch" && !t.get(j + 1).is_some_and(piece)))
+}
+
 /// The thing itself was named in full before the number: "PS5 2 Controller", not "PlayStation 5 Controller".
 fn is_named(before: &[String], asked: &[String]) -> bool {
-    asked.iter().all(|a| before.contains(a)) || before.iter().any(|w| *w == asked.concat() || phrasings(&asked.join(" ")).contains(w))
+    asked.iter().all(|a| before.iter().any(|b| b == a || (a.len() >= 4 && b.ends_with(a.as_str())))) || before.iter().any(|w| *w == asked.concat() || phrasings(&asked.join(" ")).contains(w))
+}
+
+/// "Staubbehälter für Dyson V11": the thing is named only as what this fits to.
+fn made_for(t: &[String], asked: &[String]) -> bool {
+    let named = |w: &String| asked.contains(w) || *w == asked.concat() || phrasings(&asked.join(" ")).contains(w) || asked.iter().any(|a| a.len() > 6 && w.starts_with(a.as_str()));
+    let Some(i) = t.iter().position(|w| w == "fuer") else { return false };
+    // "für 200 € iPhone 14", "für Bastler: iPhone 14"
+    let whom = t.get(i + 1).is_none_or(|w| w.as_bytes()[0].is_ascii_digit() || matches!(w.as_str(), "nur" | "bastler" | "selbstabholer" | "abholer" | "kinder" | "sammler" | "zuhause" | "schule" | "studenten"));
+    i > 0 && !whom && !t[..i].iter().any(|w| named(w) || synonyms(w).iter().any(|s| asked.iter().any(|a| a == s))) && t[i + 1..].iter().take(2).any(named)
+}
+
+/// "iPhone 12 mini (kein iPhone 14)": what it is not does not count.
+pub fn without_denied<'a>(title: &'a str, query: &str) -> &'a str {
+    let low = title.to_lowercase();
+    let first = tokens(query).into_iter().next().unwrap_or_default();
+    let cut = ["kein ", "keine ", "nicht "].iter().filter_map(|k| {
+        let i = low.find(k)?;
+        (i > 3 && tokens(&low[i + k.len()..]).first() == Some(&first)).then_some(i)
+    }).min();
+    cut.and_then(|i| title.get(..i)).unwrap_or(title)
 }
 
 /// The accessory the ad is really about, unless the search asked for one.
@@ -278,9 +375,17 @@ pub fn accessory(title: &str, query: &str) -> Option<&'static str> {
     if let Some(e) = extra(&t, &asked, title) {
         return Some(e);
     }
+    if made_for(&t, &asked) {
+        return Some("Zubehör");
+    }
     for (i, w) in t.iter().enumerate() {
         let hit = PARTS.iter().find(|p| w == *p || (p.len() >= 5 && w.len() > p.len() && w.ends_with(*p)));
         let Some(hit) = hit else { continue };
+        let computer = matches!(*hit, "gehaeuse" | "kuehler" | "luefter" | "mainboard" | "netzteil" | "wasserblock") && t[..i].iter().any(|w| matches!(w.as_str(), "pc" | "gamingpc" | "computer" | "rechner"));
+        let fans = *hit == "luefter" && i > 0 && t[i - 1].parse::<u32>().is_ok();
+        if adjective(w) || computer || fans || comes_along(&t, i, &asked) || seat_too(&tokens(title), &asked, hit) {
+            continue;
+        }
         if asked.iter().any(|a| a.contains(hit) || w.contains(a.as_str()) && a.len() > 4 && a.ends_with(hit)) {
             continue;
         }
@@ -298,14 +403,16 @@ pub fn part_for(text: &str, query: &str) -> bool {
     (0..t.len()).any(|i| {
         let part = PARTS.iter().any(|p| t[i] == *p || (p.len() >= 5 && t[i].ends_with(*p))) && !asked.contains(&t[i]);
         // the thing itself named first means the part only comes along
-        let thing = t[..i].iter().any(|w| asked.contains(w) || WITH.contains(&w.as_str()) || w == "und");
-        part && !thing && t[i + 1..].iter().take(3).any(|w| w == "fuer")
+        let thing = t[..i].iter().any(|w| asked.contains(w) || WITH.contains(&w.as_str()) || matches!(w.as_str(), "und" | "in" | "im"));
+        let next: Vec<&str> = t[i + 1..].iter().take(3).map(String::as_str).collect();
+        part && !thing && next.contains(&"fuer") && !next.contains(&"dabei")
     })
 }
 
 pub fn wanted(title: &str) -> bool {
     let t = tokens(title);
-    matches!(t.first().map(String::as_str), Some("suche" | "gesucht" | "ankauf" | "kaufe" | "gesuch")) || t.last().is_some_and(|w| w == "gesucht") || t.iter().any(|w| w == "ankauf")
+    let searching = |w: &String| matches!(w.as_str(), "suche" | "suchen" | "kaufe");
+    t.first().is_some_and(|w| w == "ich" || w == "wir") && t.get(1).is_some_and(searching) || matches!(t.first().map(String::as_str), Some("suche" | "gesucht" | "ankauf" | "kaufe" | "gesuch")) || t.last().is_some_and(|w| w == "gesucht") || t.iter().any(|w| w == "ankauf")
 }
 
 /// "Nur an Selbstabholer", whatever box was ticked in the form.
@@ -337,7 +444,13 @@ pub fn says(all: &[String], glued: &str, want: &str) -> bool {
     if is_model(w) {
         return all.iter().any(|t| t.starts_with(w.as_str())) || glued.contains(w.as_str());
     }
-    all.iter().any(|t| t.starts_with(w.as_str()) || (w.len() >= 4 && t.contains(w.as_str())))
+    // "Kaffee-Vollautomat" is one word, too
+    all.iter().any(|t| t.starts_with(w.as_str()) || (w.len() >= 4 && t.contains(w.as_str()))) || (w.len() >= 10 && glued.contains(w.as_str()))
+}
+
+/// Is a whole thing asked for, not a part?
+pub fn asks_whole(query: &str) -> bool {
+    tokens(query).iter().any(|w| WHOLE.contains(&w.as_str()))
 }
 
 /// "Fehrnseher", "Samsumg", "Kafeevollautomat": one slip in a long word, two in a very long one.
@@ -400,6 +513,53 @@ pub fn phrasings(query: &str) -> Vec<String> {
     out
 }
 
+/// All the ways to say `query` that mean the same thing, as words: an ad has to have all words of one of them.
+/// "Switch" alone is only the console where consoles are sold, and "Xbox X" may be an older one.
+pub fn ways(query: &str, at_home: bool) -> Vec<Vec<String>> {
+    let first = tokens(query);
+    let loose = |p: &[String]| p.len() < first.len() && p[0] == "switch" && !at_home;
+    let mut out: Vec<Vec<String>> = phrasings(query).iter().map(|p| tokens(p)).collect();
+    out.retain(|p| *p == first || !(p.is_empty() || loose(p) || (p[0] == "xbox" && p.len() < first.len())));
+    out
+}
+
+/// Is it openly the one before or after? "PlayStation 4 mit 5 Spielen" and "PS4" are no PlayStation 5.
+pub fn other_version(title: &str, query: &str) -> bool {
+    let (t, q) = (tokens(title), tokens(query));
+    let number = |w: &str| {
+        let digits: String = w.chars().take_while(char::is_ascii_digit).collect();
+        // "4mit" is a 4, "500gb" and "128" behind an iPhone are none
+        let unit = matches!(&w[digits.len()..], "gb" | "tb" | "x" | "er" | "zoll" | "k" | "cm");
+        digits.parse::<u32>().ok().filter(|_| !unit)
+    };
+    q.windows(2).any(|pair| {
+        let (name, Ok(mine)) = (pair[0].as_str(), pair[1].parse::<u32>()) else { return false };
+        if name.len() < 3 || !name.bytes().all(|b| b.is_ascii_lowercase()) || !synonyms(name).is_empty() {
+            return false;
+        }
+        let short = if name == "playstation" { "ps" } else { name };
+        let mut others = false;
+        for (i, w) in t.iter().enumerate() {
+            let glued = w.strip_prefix(name).or_else(|| w.strip_prefix(short)).filter(|r| !r.is_empty()).and_then(number);
+            let run: Vec<u32> = if let Some(n) = glued {
+                vec![n]
+            } else if w == name || w == short {
+                // "4mit" ends the row of numbers
+                let bare = t[i + 1..].iter().take_while(|w| w.bytes().all(|b| b.is_ascii_digit())).count();
+                t[i + 1..].iter().take(bare.max(1)).filter_map(|w| number(w)).collect()
+            } else {
+                continue;
+            };
+            if run.contains(&mine) {
+                return false;
+            }
+            // as long as the one asked for: "iPhone 128" says nothing about the version, "Golf 1.6" neither
+            others |= run.len() == 1 && run[0].to_string().len() == mine.to_string().len();
+        }
+        others
+    })
+}
+
 /// Maker and model, enough to ask what this very thing costs: "samsung ue55ju6050".
 pub fn essence(title: &str, text: &str) -> Option<String> {
     let t = tokens(title);
@@ -455,6 +615,54 @@ mod tests {
         assert!(broken("TV", "ist nicht defekt").is_none());
         assert!(broken("TV", "Gerät geht nicht an").is_some());
         assert!(broken("TV", "Displaybruch oben links").is_some());
+        for t in ["Akku defekt, sonst alles gut", "Die Konsole ist bis auf einen defekten USB-Port voll funktionsfähig", "Milchaufschäumer ist defekt", "Nichts ist kaputt oder gebrochen", "Nix kaputt Leute", "Kann auch für Bastler sein", "keine iCloud-Sperre etc.", "iCloud Sperre gelöscht", "Es stellte sich heraus, dass die Wasserpumpe defekt war. Diese habe ich ersetzt", "es ist hinten kaputt aber es läuft alles einwandfrei"] {
+            assert_eq!(broken("Gerät", t), None, "{t}");
+        }
+        assert_eq!(flaw("ThinkPad", "Akku defekt").map(|f| f.1), Some(0.7));
+        assert_eq!(flaw("PS5", "voll funktionsfähig, keine Defekte"), None);
+        for t in ["Für Bastler, Netzteil dabei", "Gerät defekt, Akku fehlt", "Verkauf als defekt für Bastler", "Hat eine iCloud Sperre", "ist leider gesperrt", "Display defekt", "leider defekt"] {
+            assert!(broken("Gerät", t).is_some(), "{t}");
+        }
+    }
+
+    #[test]
+    fn only_a_part() {
+        for (t, q) in [("Staubbehälter für Dyson V11", "dyson"), ("Dyson LED Fugendüse", "dyson"), ("Vormotorfilter Dyson", "dyson"), ("Miele Produkte Entkalker und Reiniger für Kaffeevollautomaten", "kaffeevollautomat"),
+            ("iPhone 14 Pro Rückglas neu", "iphone 14"), ("PS4 und PS5 Spiele", "playstation 5"), ("Lenovo ThinkPad Thunderbolt 3 Dock Type 40AC mit Netzteil", "thinkpad"), ("Dyson Staubsaugerzubehör", "dyson"),
+            ("2x IBM ThinkPad Port Replicator II", "thinkpad"), ("Ferrari Rennlenkrad PS5", "playstation 5"), ("Original Akku für Sony PlayStation 5", "playstation 5"), ("iPhone 14 Akku neu", "iphone 14"), ("Couch Tisch", "sofa"), ("Sofa Tisch/ Couch Tisch", "sofa"), ("Couch Sessel neuwertig", "sofa"), ("Couchtisch Holz", "sofa"),
+            ("ThinkPad T14 Gehäuse DE-Tastatur TrackPoint", "thinkpad"), ("Gartentisch mit Sofa", "sofa"), ("POLSTERREINIGUNG Sofa, Sessel, Stühle", "sofa")]
+        {
+            assert!(accessory(t, q).is_some(), "{t}");
+        }
+        for (t, q) in [("Dyson V10 Absolute Zubehör", "dyson"), ("Dyson V8 mit Bürste und Düse", "dyson"), ("PS5 und 2 Controller", "playstation 5"), ("PlayStation 5 und Spiele", "playstation 5"), ("iPhone 14 für Bastler", "iphone 14"),
+            ("Verkaufe für 200 Euro iPhone 14", "iphone 14"), ("TV für Sony Fernseher Fans", "fernseher"), ("Kaffeevollautomat mit Milchbehälter", "kaffeevollautomat"), ("Dyson V11 viel Zubehör", "dyson"), ("Dyson Pure Cool Luftreiniger", "dyson"), ("Jura E8 mit Selbstreinigung", "kaffeevollautomat"), ("ThinkPad T14 für Studenten", "thinkpad"),
+            ("Apple iPhone 14 Pro Max 256 GB Gold – optisch wie neu – OVP", "iphone 14"), ("Kaffeevollautomat automatisch reinigend", "kaffeevollautomat"), ("iPhone 14 PRO ▪︎ 91% akku", "iphone 14"), ("iPhone 14 Pro 128g Akku 78 mit ovp", "iphone 14"),
+            ("Sony PlayStation 5 mit SteelSeries Arctis Nova 1 Headset", "playstation 5"), ("Dyson V11 Extra Akku-Stielsauger 545 Watt", "dyson"), ("Gaming PC i7-14700, RTX 4070ti 32GB RAM, Lianli O11 Gehäuse Wakü", "rtx 4070"),
+            ("Gemütliches hochwertiges Sofa / Couch in grau von Möbel Peters", "sofa"), ("PS5 Slim / 2 Controller / 1 Ladestation", "playstation 5"), ("RTX 4070Ti Phoenix 3 lüfter", "rtx 4070"), ("ASUS ROG Strix G17 rtx 4070 Ryzen 9 32 ram ddr5", "rtx 4070"), ("Gemütliches Schlafsofa in Rot mit Bettkasten und 4 Kissen", "sofa"),
+            ("Curved LG 55 ZOLL Fernseher m.Standfuß", "fernseher"), ("Dyson V15s Detect Submarine – Top Zustand – neue Bürste", "dyson"), ("Sitzgarnitur: 2 Sessel, 2-Sitzer & 3-Sitzer Sofa, blau", "sofa"), ("Korbmöbel-Set mit 2-Sitzer-Sofa, Sessel und Couchtisch", "sofa")]
+        {
+            assert_eq!(accessory(t, q), None, "{t}");
+        }
+        assert!(!part_for("Gaming-PC in einem hochwertigen DeepCool Gehäuse. Perfekt für aktuelle Spiele", "rtx 4070") && part_for("Ich verkaufe diesen Wasserblock für RTX 3080", "rtx 3080"));
+        assert!(wanted("ICH SUCHE Playstation 5") && !wanted("PS5, ich suche nichts"));
+        assert_eq!(without_denied("iPhone 12 mini (kein iPhone 15 14)", "iphone 14"), "iPhone 12 mini (");
+        assert_eq!(without_denied("iPhone 14, keine Kratzer", "iphone 14"), "iPhone 14, keine Kratzer");
+    }
+
+    #[test]
+    fn versions() {
+        for t in ["PlayStation 4mit 4 Controllern und 5 Spielen", "PS4 Slim 5 Spiele", "Sony PS 4 Pro", "Playstation 3"] {
+            assert!(other_version(t, "playstation 5"), "{t}");
+        }
+        for t in ["PS5 Disc Edition", "PlayStation 5 und PS4", "Spiele für PS4 / PS5", "Sony Konsole", "Playstation 4/5 Controller", "Playstation 2x Controller"] {
+            assert!(!other_version(t, "playstation 5"), "{t}");
+        }
+        assert!(other_version("iPhone 13 128GB", "iphone 14") && other_version("RTX 4060 Ti", "rtx 4070"));
+        assert!(!other_version("iPhone 128GB schwarz", "iphone 14") && !other_version("VW Golf 1.6 TDI", "golf 7") && !other_version("RTX4070", "rtx 4070"));
+        assert!(!other_version("Fernseher 50 Zoll", "fernseher 55"));
+        assert!(ways("playstation 5", false).contains(&vec!["ps5".to_string()]));
+        assert_eq!(ways("nintendo switch", false).len() + 1, ways("nintendo switch", true).len());
+        assert_eq!(ways("xbox series x", true), [tokens("xbox series x")]);
     }
 
     #[test]

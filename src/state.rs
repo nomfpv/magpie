@@ -331,10 +331,9 @@ impl State {
 
     // ---- the market
 
-    fn sample(w: &Watch, a: &Ad) -> Option<Sample> {
+    fn sample(w: &Watch, a: &Ad, main: Option<u32>) -> Option<Sample> {
         // what is no such thing must not set its price
-        let other = a.wanted || a.free || words::wanted(&a.title) || words::swap_or_rent(&a.title) || (words::accessory(&a.title, &w.query).is_some() || words::part_for(&a.text, &w.query));
-        if other {
+        if a.free || something_else(w, a, main) {
             return None;
         }
         Some(Sample::new(a.id, &a.title, &a.text, a.category, a.price?, a.t, a.broken(), worth::is_screen(a.category, &w.query)))
@@ -343,7 +342,8 @@ impl State {
     /// Reads a search's prices from its ads again.
     pub fn learn(&mut self, id: u32) {
         let Some(w) = self.watch(id) else { return };
-        let m = Market::of(self.ads.values().filter(|a| a.watch == id).filter_map(|a| Self::sample(w, a)).collect());
+        let main = w.category.or_else(|| most(self.ads.values().filter(|a| a.watch == id).map(|a| a.category)));
+        let m = Market::of(self.ads.values().filter(|a| a.watch == id).filter_map(|a| Self::sample(w, a, main)).collect());
         self.markets.insert(id, m);
     }
 
@@ -352,13 +352,7 @@ impl State {
         if w.category.is_some() {
             return w.category;
         }
-        let m = self.markets.get(&w.id)?;
-        let mut n: HashMap<u32, usize> = HashMap::new();
-        for s in &m.samples {
-            *n.entry(s.category).or_default() += 1;
-        }
-        let (c, most) = n.into_iter().max_by_key(|x| x.1)?;
-        (most * 2 > m.samples.len() && most >= 5).then_some(c)
+        most(self.markets.get(&w.id)?.samples.iter().map(|s| s.category))
     }
 
     pub fn scanned(&mut self) {
@@ -396,7 +390,7 @@ impl State {
         }
         // first all prices, then the verdicts: the ads of one page know each other
         for ad in &fresh {
-            let s = self.watch(id).zip(self.ads.get(&(id, *ad))).and_then(|(w, a)| Self::sample(w, a));
+            let s = self.watch(id).zip(self.ads.get(&(id, *ad))).and_then(|(w, a)| Self::sample(w, a, self.category(w)));
             if let Some(s) = s {
                 self.markets.entry(id).or_default().add(s);
             }
@@ -441,7 +435,12 @@ impl State {
             },
         };
         let me = Sample::new(a.id, &a.title, &a.text, a.category, asked.unwrap_or(0), a.t, a.broken(), worth::is_screen(a.category, &w.query));
-        let mut guess = self.markets.get(&id).and_then(|m| m.worth(&me, now));
+        let market = self.markets.get(&id);
+        let mut guess = market.and_then(|m| m.worth(&me, now));
+        // games, docks and brushes stand on another shelf and cost a fraction of the thing
+        let main = self.category(w).filter(|c| *c != a.category);
+        let usual = main.and_then(|c| market?.overview(Some(c))).map(|o| f64::from(o.1));
+        let small = usual.zip(guess.as_ref()).zip(asked).is_some_and(|((u, g), p)| g.fair < 0.35 * u && f64::from(p) < 0.2 * u);
         let flaw = words::flaw(&a.title, &a.text).filter(|_| !me.broken);
         if let Some((what, left)) = flaw {
             if let Some(g) = &mut guess {
@@ -456,7 +455,7 @@ impl State {
         a.similar.clear();
         if let Some(g) = guess {
             if let Some(p) = asked {
-                a.score = worth::score(f64::from(p), &g) * verdict.unwrap_or(0.0);
+                a.score = worth::score(f64::from(p), &g) * verdict.unwrap_or(0.0) * if small { 0.4 } else { 1.0 };
             }
             (a.fair, a.low, a.high, a.basis, a.confidence) = (Some(g.fair), Some(g.low), Some(g.high), g.basis, g.confidence);
             a.similar = g.similar;
@@ -606,10 +605,41 @@ impl State {
     }
 }
 
+/// The category more than half of the ads are in.
+fn most(all: impl Iterator<Item = u32>) -> Option<u32> {
+    let mut n: HashMap<u32, usize> = HashMap::new();
+    for c in all {
+        *n.entry(c).or_default() += 1;
+    }
+    let sum: usize = n.values().sum();
+    let (c, most) = n.into_iter().max_by_key(|x| x.1)?;
+    (most * 2 > sum && most >= 5).then_some(c)
+}
+
+/// Whole vehicles, homes, jobs, courses and services: whoever looks for a thing does not mean these.
+fn no_thing(c: u32) -> bool {
+    matches!(c, 102..=125 | 195..=208 | 211 | 216 | 220 | 226 | 231 | 233 | 235..=239 | 270 | 271 | 274..=277 | 280 | 288..=298 | 305)
+}
+
+/// Searched, rented out, an accessory, another version, or a car that happens to have "5" and "PS".
+fn something_else(w: &Watch, a: &Ad, main: Option<u32>) -> bool {
+    if a.wanted || words::wanted(&a.title) || words::swap_or_rent(&a.title) || (words::accessory(&a.title, &w.query).is_some() || words::part_for(&a.text, &w.query)) || words::other_version(words::without_denied(&a.title, &w.query), &w.query) {
+        return true;
+    }
+    // the form says "Art: Zubehör"
+    if words::asks_whole(&w.query) && a.details.iter().any(|d| d.0 == "Art" && (d.1 == "Zubehör" || d.1.starts_with("Weiteres") && d.1.contains("ubehör"))) {
+        return true;
+    }
+    // things do get put on the wrong shelf, and those are the best finds: then the title has to say it outright
+    no_thing(a.category) && !main.is_some_and(no_thing) && w.category != Some(a.category) && {
+        let title = words::tokens(&a.title);
+        !words::ways(&w.query, false).iter().any(|way| way.iter().all(|x| words::says(&title, "", x)))
+    }
+}
+
 /// None: does not belong here. Otherwise 1, or less while a word may still stand in the part of the text we have not read.
 fn fits(w: &Watch, a: &Ad, km: Option<u32>, main: Option<u32>) -> Option<f64> {
-    let other = a.wanted || words::wanted(&a.title) || words::swap_or_rent(&a.title) || (words::accessory(&a.title, &w.query).is_some() || words::part_for(&a.text, &w.query));
-    if other || (!w.defects && a.broken()) || (!w.commercial && a.seller.as_ref().is_some_and(|s| s.commercial)) {
+    if something_else(w, a, main) || (!w.defects && a.broken()) || (!w.commercial && a.seller.as_ref().is_some_and(|s| s.commercial)) {
         return None;
     }
     if a.price.is_some_and(|p| w.price_max.is_some_and(|m| p > m) || w.price_min.is_some_and(|m| p < m)) {
@@ -623,7 +653,10 @@ fn fits(w: &Watch, a: &Ad, km: Option<u32>, main: Option<u32>) -> Option<f64> {
     if far && !(w.shipping && a.shipping) {
         return None;
     }
-    let all = words::tokens(&format!("{} {}", a.title, a.text));
+    // "Typ: Rennräder", "Modell: iPhone 14": what the form says counts as said
+    let form: Vec<&str> = a.details.iter().map(|d| d.1.as_str()).collect();
+    let mut all = words::tokens(&format!("{} {} {}", a.title, a.text, form.join(" ")));
+    all.iter_mut().filter(|w| w.ends_with("raeder")).for_each(|w| w.replace_range(w.len() - 6.., "rad"));
     let glued = all.concat();
     // several words forbid only when all of them are there
     if w.not.iter().map(|n| words::tokens(n)).any(|n| !n.is_empty() && n.iter().all(|x| all.contains(x))) {
@@ -642,9 +675,8 @@ fn fits(w: &Watch, a: &Ad, km: Option<u32>, main: Option<u32>) -> Option<f64> {
     };
     // "Fernseher" on the television shelf needs no such word in the ad
     let given = |q: &str| main == Some(a.category) && !words::synonyms(q).is_empty();
-    let query = words::tokens(&w.query);
-    let asked = query.iter().filter(|q| !matches!(q.as_str(), "zoll" | "gb" | "und" | "mit" | "fuer") && !given(q));
-    let missing = asked.filter(|q| !there(q)).count() + w.must.iter().filter(|m| !there(m)).count();
+    let lacks = |way: &Vec<String>| way.iter().filter(|q| !matches!(q.as_str(), "zoll" | "gb" | "und" | "mit" | "fuer") && !given(q) && !there(q)).count();
+    let missing = words::ways(&w.query, at_home).iter().map(lacks).min().unwrap_or(0) + w.must.iter().filter(|m| !there(m)).count();
     if missing > 0 && a.checked.is_some() {
         return None;
     }
@@ -688,6 +720,27 @@ mod tests {
             price: site::Price { euro: Some(price), vb: true, free: false }, plz: "10115".into(), t: Some(when::now()),
             image: Some("https://img.kleinanzeigen.de/x".into()), ..Default::default()
         }
+    }
+
+    #[test]
+    fn belongs_or_not() {
+        let w = Watch { query: "playstation 5".into(), ..Watch::default() };
+        let ad = |title: &str, category| Ad { title: title.into(), category, price: Some(200), checked: Some(1), ..Ad::default() };
+        for (title, category, want) in [
+            ("PS5 Disc Edition", 279, true), ("Playstation 5 Slim", 279, true), ("PS 5 mit Controller", 279, true), ("PS5 wie neu", 305, true), ("PlayStation 4 mit 5 Spielen", 279, false),
+            ("VW Tiguan 190 PS 5 Türen", 216, false), ("VW Golf 5 75PS", 216, false), ("Nintendo Switch", 279, false),
+        ] {
+            assert_eq!(fits(&w, &ad(title, category), None, Some(279)).is_some(), want, "{title}");
+        }
+        let bikes = Watch { query: "rennrad".into(), ..Watch::default() };
+        let mut trek = ad("Trek Domane AL5", 217);
+        assert!(fits(&bikes, &trek, None, Some(217)).is_none());
+        trek.details = vec![("Typ".into(), "Rennräder".into())];
+        assert!(fits(&bikes, &trek, None, Some(217)).is_some());
+        trek.details.push(("Art".into(), "Zubehör".into()));
+        assert!(fits(&bikes, &trek, None, Some(217)).is_none());
+        let car = Watch { query: "auto".into(), ..Watch::default() };
+        assert!(!something_else(&car, &ad("VW Polo", 216), Some(216)));
     }
 
     #[test]
@@ -744,7 +797,21 @@ mod bench {
         println!("{:<20} {:>5} {:>7} {:>7} {:>6} {:>7} {:>7} {:>7}", "", "n", "err50", "err80", "conf", "hit50%", "hit65%", "flagged");
         let mut sums = [0.0; 4];
         for w in &saved.watches {
-            let samples: Vec<Sample> = ads.values().filter(|a| a.watch == w.id).filter_map(|a| State::sample(w, a)).collect();
+            let main = w.category.or_else(|| most(ads.values().filter(|a| a.watch == w.id).map(|a| a.category)));
+            let samples: Vec<Sample> = ads.values().filter(|a| a.watch == w.id).filter_map(|a| State::sample(w, a, main)).collect();
+            if std::env::var("MAGPIE_OUT").is_ok() {
+                for a in ads.values().filter(|a| a.watch == w.id && something_else(w, a, main)) {
+                    println!("OUT {:<10} [{}] {:>6} {:<14} {}", w.name, a.category, a.price.unwrap_or(0), words::accessory(&a.title, &w.query).unwrap_or(if a.wanted || words::wanted(&a.title) { "-gesucht" } else if words::swap_or_rent(&a.title) { "-tausch" } else if words::part_for(&a.text, &w.query) { "-text" } else if words::other_version(&a.title, &w.query) { "-version" } else { "-shelf" }), a.title);
+                }
+            }
+            if std::env::var("MAGPIE_LOST").is_ok() {
+                for a in ads.values().filter(|a| a.watch == w.id && !something_else(w, a, main) && main == Some(a.category)) {
+                    let read = Ad { checked: Some(1), ..a.clone() };
+                    if fits(w, &read, None, main).is_none() {
+                        println!("LOST {:<10} {:>6} {:<12} {}", w.name, a.price.unwrap_or(0), words::broken(&a.title, &a.text).unwrap_or("-words"), a.title);
+                    }
+                }
+            }
             let m = Market::of(samples.clone());
             let (mut errors, mut conf, mut hits, mut n) = (vec![], vec![], [0.0; 3], 0.0);
             for s in samples.iter().filter(|s| !s.broken && s.price > 3) {
@@ -757,6 +824,9 @@ mod bench {
                 conf.push(g.confidence);
                 if std::env::var("MAGPIE_SHOW").is_ok_and(|x| x == w.name) && e > 0.45 {
                     println!("{:>5} ~{:<5.0} c{:.2} [{}] {} | {:?}", s.price, g.fair, g.confidence, s.category, ads[&(w.id, s.id)].title, s.words);
+                }
+                if std::env::var("MAGPIE_DEALS").is_ok() && worth::score(p, &g) >= GUT {
+                    println!("DEAL {:<12} {:>5} ~{:<5.0} c{:.2} s{:.0} [{}] {}", w.name, s.price, g.fair, g.confidence, worth::score(p, &g), s.category, ads[&(w.id, s.id)].title);
                 }
                 n += 1.0;
                 // the same thing put in for half, and for two thirds, of what this seller wants

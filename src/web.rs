@@ -174,22 +174,22 @@ fn apply(w: &mut Watch, b: &Value) -> Result<(), (u16, String)> {
     let text = |v: &Value| v.as_str().map(|s| s.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(80).collect::<String>());
     let list = |v: &Value| v.as_array().map(|a| a.iter().filter_map(&text).filter(|s| !s.is_empty()).take(30).collect::<Vec<_>>());
     let number = |v: &Value| v.as_u64().map(|n| n.min(10_000_000) as u32);
-    if let Some(q) = b.get("query").and_then(&text) {
+    if let Some(q) = b.get("query").and_then(text) {
         w.query = q;
     }
     if w.query.chars().filter(|c| c.is_alphanumeric()).count() < 2 {
         return no("Wonach soll ich suchen?");
     }
-    if let Some(n) = b.get("name").and_then(&text) {
+    if let Some(n) = b.get("name").and_then(text) {
         w.name = n;
     }
     if w.name.is_empty() {
         w.name = w.query.clone();
     }
-    if let Some(l) = b.get("must").and_then(&list) {
+    if let Some(l) = b.get("must").and_then(list) {
         w.must = l;
     }
-    if let Some(l) = b.get("not").and_then(&list) {
+    if let Some(l) = b.get("not").and_then(list) {
         w.not = l;
     }
     for (k, to) in [("price_min", &mut w.price_min), ("price_max", &mut w.price_max), ("radius_km", &mut w.radius_km), ("category", &mut w.category)] {

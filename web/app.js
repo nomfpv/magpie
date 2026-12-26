@@ -5,6 +5,7 @@ const NS = 'http://www.w3.org/2000/svg';
 const ICONS = {
   plus: 'M12 5v14M5 12h14',
   x: 'M18 6 6 18M6 6l12 12',
+  gem: 'M6 3h12l4 6-10 12L2 9l4-6ZM2 9h20M12 21 8 9l3-6M12 21l4-12-3-6',
   layers: 'm12 3 9 5-9 5-9-5 9-5Zm-9 9 9 5 9-5M3 16l9 5 9-5',
   bookmark: 'M6 4h12v17l-6-4-6 4V4Z',
   sliders: 'M4 7h9m4 0h3M4 17h3m4 0h9M15 4.5v5M9 14.500v5',
@@ -152,7 +153,7 @@ function applyRoute() {
   S.detail = null;
   if (kind === 'd' && /^\d+$/.test(arg)) S.detail = +arg;
   else if (kind === 'w' && /^\d+$/.test(arg)) S.base = { v: 'w', id: +arg };
-  else if (kind === 'saved' || kind === 'settings' || kind === 'searches') S.base = { v: kind, id: null };
+  else if (kind === 'krass' || kind === 'saved' || kind === 'settings' || kind === 'searches') S.base = { v: kind, id: null };
   else S.base = { v: 'all', id: null };
 
   const moved = before !== `${S.base.v}/${S.base.id}`;
@@ -176,10 +177,11 @@ async function loadDeals() {
   if (!S.data || S.base.v === 'settings') return;
   const key = `${S.base.v}/${S.base.id}/${S.scope}`;
   const watch = S.base.v === 'w' ? S.base.id : 'all';
-  const view = S.base.v === 'saved' ? 'saved' : S.scope;
+  const view = S.base.v === 'saved' || S.base.v === 'krass' ? S.base.v : S.scope;
   try {
-    const { deals } = await api(`/api/deals?watch=${watch}&view=${view}&limit=100`);
-    if (key !== `${S.base.v}/${S.base.id}/${S.scope}`) return;
+    const order = S.order;
+    const { deals } = await api(`/api/deals?watch=${watch}&view=${view}&order=${S.order}&limit=${view === 'all' ? 300 : 150}`);
+    if (key !== `${S.base.v}/${S.base.id}/${S.scope}` || order !== S.order) return;
     const known = S.deals && new Set(S.deals.map(d => d.id));
     if (known) for (const d of deals) if (!known.has(d.id)) S.fresh.add(d.id);
     S.deals = deals;
@@ -245,6 +247,7 @@ function renderSide() {
   const ws = S.data?.watches || [];
   const total = ws.reduce((n, w) => n + w.hits, 0);
   $('#count-all').textContent = total || '';
+  $('#count-krass').textContent = S.data?.krass || '';
   const sig = JSON.stringify([S.base, ws.map(w => [w.id, w.name, w.hits, watchState(w)[0], w.every_s])]);
   if (sig === sideSig) return;
   sideSig = sig;
@@ -262,14 +265,14 @@ function renderSide() {
 let marketSig = '';
 function renderHead() {
   const w = S.base.v === 'w' ? watchById(S.base.id) : null;
-  $('#title').textContent = S.base.v === 'saved' ? 'Gemerkt' : S.base.v === 'searches' ? 'Suchen' : S.base.v === 'w' ? (w?.name ?? 'Suche') : 'Alle Deals';
+  $('#title').textContent = S.base.v === 'krass' ? 'Krasse Deals' : S.base.v === 'saved' ? 'Gemerkt' : S.base.v === 'searches' ? 'Suchen' : S.base.v === 'w' ? (w?.name ?? 'Suche') : 'Alle Deals';
   $('#watch-actions').hidden = !w;
-  $('#scope').hidden = S.base.v === 'saved';
+  $('#scope').hidden = S.base.v === 'saved' || S.base.v === 'krass';
   for (const b of $$('#order button')) b.setAttribute('aria-pressed', String(b.dataset.order === S.order));
   for (const b of $$('#scope button')) b.setAttribute('aria-pressed', String(b.dataset.scope === S.scope));
   const box = $('#market');
   box.hidden = !w;
-  const sig = w ? JSON.stringify([w.id, w.active, w.market, w.learning, w.error, w.every_s, w.today]) : '';
+  const sig = w ? JSON.stringify([w.id, w.active, w.market, w.learning, w.error, w.every_s, w.today, w.sweep]) : '';
   if (sig === marketSig) return;
   marketSig = sig;
   if (!w) return box.replaceChildren();
@@ -288,6 +291,7 @@ function renderHead() {
   box.replaceChildren(...[
     h('div', { class: 'mk-top' }, price, m?.hist?.length ? histogram(m) : null),
     rhythm,
+    w.sweep && w.active ? h('p', { class: 'mk-note' }, icon('learn'), `Geht alles durch, was in deiner Nähe schon steht: ${w.sweep.places - w.sweep.left} von ${w.sweep.places} Bundesländern, ${nf.format(w.sweep.read)} Anzeigen gelesen.`) : null,
     w.error ? h('p', { class: 'mk-note bad' }, icon('alert'), w.error) : null,
     w.learning && !w.error ? h('p', { class: 'mk-note' }, icon('learn'), 'Lernt noch die Preise. Einschätzungen sind unsicher.') : null,
   ].filter(Boolean));
@@ -445,6 +449,7 @@ function renderList() {
   if (deals.length) $('#empty').replaceChildren();
   else if (S.filter) showEmpty(`Nichts passt zu „${S.filter}“`, 'Der Filter durchsucht Titel, Text und Ort.', ['Filter leeren', () => setFilter('')]);
   else if (S.base.v === 'saved') showEmpty('Noch nichts gemerkt', mobile.matches ? 'Tippe bei einem Deal auf Merken, dann liegt er hier.' : 'Drück s bei einem Deal, dann liegt er hier. Angeschriebene landen auch hier.', ['Zu den Deals', () => { location.hash = '#/'; }]);
+  else if (S.base.v === 'krass' || S.scope === 'krass') showEmpty('Gerade nichts Krasses', 'Hier landet nur, was weit unter dem üblichen Preis liegt und von der KI geprüft ist.', ['Alle Deals zeigen', () => { if (S.base.v === 'krass') location.hash = '#/'; else setScope('deals'); }]);
   else {
     const w = S.base.v === 'w' && watchById(S.base.id);
     if (S.base.v === 'w' && !w) showEmpty('Diese Suche gibt es nicht mehr', 'Sie wurde vermutlich gelöscht.', ['Zu allen Deals', () => { location.hash = '#/'; }]);
@@ -478,7 +483,7 @@ function select(id, focus) {
   S.sel = id;
   if (S.detail) {
     S.detail = null;
-    history.replaceState(null, '', S.base.v === 'w' ? `#/w/${S.base.id}` : S.base.v === 'saved' ? '#/saved' : '#/');
+    history.replaceState(null, '', S.base.v === 'w' ? `#/w/${S.base.id}` : S.base.v === 'saved' || S.base.v === 'krass' ? `#/${S.base.v}` : '#/');
     $('#app').removeAttribute('data-detail');
   }
   markSelected();
@@ -997,6 +1002,7 @@ function fillSettings() {
   for (const k of ['plz', 'radius_km', 'name', 'pickup']) f[k].value = c[k] ?? '';
   f.ai.value = S.data.ai?.able ? c.ai : 'off';
   f.push.checked = c.push;
+  f.only_krass.checked = c.only_krass;
   f.quiet.checked = !!c.quiet;
   f.from.value = c.quiet?.from ?? 23;
   f.to.value = c.quiet?.to ?? 7;
@@ -1014,7 +1020,7 @@ settings.addEventListener('submit', async e => {
   if (plz && !/^\d{5}$/.test(plz)) { $('#settings-err').textContent = 'Die PLZ hat fünf Ziffern.'; return f.plz.focus(); }
   try {
     await api('/api/settings', 'PUT', {
-      plz, radius_km: num(f.radius_km.value), name: f.name.value.trim(), pickup: f.pickup.value.trim(), push: f.push.checked,
+      plz, radius_km: num(f.radius_km.value), name: f.name.value.trim(), pickup: f.pickup.value.trim(), push: f.push.checked, only_krass: f.only_krass.checked,
       ...(S.data.ai?.able && f.ai.value && { ai: f.ai.value }),
       quiet: f.quiet.checked ? { from: num(f.from.value) ?? 23, to: num(f.to.value) ?? 7 } : null,
     });
@@ -1108,7 +1114,9 @@ document.addEventListener('click', e => {
     localStorage.setItem('order', S.order);
     renderHead();
     $('#scroll').scrollTop = 0;
-    return renderList();
+    renderList();
+    // the server has more than one list can hold: the best ones may be others than the newest
+    return loadDeals();
   }
   const example = e.target.closest('[data-example]');
   if (example) return openDialog(null, example.dataset.example);

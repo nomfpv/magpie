@@ -26,7 +26,8 @@
 - As many searches as you want, each with its own idea of what is worth a call: *Alles Passende*, *Gute* or *Nur krasse*
 - Looks under other names as well ("PS5" is a PlayStation 5, a "Couch" is a sofa, a "Pedelec" is an e-bike), and through the whole category
 - Asks for wrong spellings, too. The site finds only what is written, so nobody else sees the "Fehrnseher" or the "Playstaion 5"
-- Goes through all cheap ads several times a day, because a price that fell stands nowhere at the top
+- Goes through everything that already stands near you, state by state, and again twice a day: the best one may be weeks old, and a price that fell stands nowhere at the top
+- *Krasse Deals* shows only the very best of all searches; if you like, the phone rings for nothing else
 - Looks again at good ones that were reserved, and tells you when they are free again
 - *Aussortiert* shows what was cheap but broke a rule, and which one, so you can see that nothing good got lost
 - Things on the wrong shelf still count, cars with "5" and "PS" in the title do not
@@ -112,7 +113,7 @@
 
 | | |
 |---|---|
-| **the site** | reads public pages only, at least 3.5 seconds apart, says who it is, and waits when the site asks it to |
+| **the site** | reads public pages only, at least 3.5 seconds apart, says who it is, and waits when the site asks it to; its questions keep to the site's `robots.txt` |
 | **your account** | not needed for searching. for sending you log in yourself, magpie never sees the password |
 | **your messages** | none goes out without your press. one ad at a time, eight an hour at most |
 | **your data** | stays in one folder on your machine. only if you set up a second look, Mistral or Anthropic gets the ads and what you wrote down as important, without your name or the seller's |

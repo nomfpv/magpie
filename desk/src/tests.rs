@@ -76,8 +76,9 @@ impl Server {
         match path {
             "/api/state" => json!({"now": 2_000, "rev": self.rev, "status": {"state": "ok", "line": "Alles läuft."}, "settings": {"plz": "10115", "ai": "mistral"},
                 "ai": {"able": true, "who": "mistral", "eyes": [{"id": "mistral", "name": "Mistral 5 Flash", "ready": true, "missing": null}, {"id": "sonnet", "name": "Claude Sonnet 5.6", "ready": false, "missing": "Schlüssel fehlt"}], "line": null},
-                "watches": [{"id": 1, "name": "Fernseher", "query": "fernseher", "active": true, "hits": 3}]}),
+                "krass": 1, "watches": [{"id": 1, "name": "Fernseher", "query": "fernseher", "active": true, "hits": 3, "sweep": {"places": 4, "left": 3, "read": 1200}}]}),
             "/api/account" => json!({"able": true, "login": true, "window": false}),
+            p if p.starts_with("/api/deals?") && p.contains("view=krass&order=best") => json!({ "deals": [self.deals[2]] }),
             p if p.starts_with("/api/deals?") => json!({ "deals": self.deals }),
             _ => json!({ "deal": self.deals[0] }),
         }
@@ -193,6 +194,20 @@ fn letters_in_a_field_are_only_text(cx: &mut TestAppContext) {
     d.settle(cx);
     d.press("j", cx);
     assert_eq!(d.selected(cx), Some(2));
+}
+
+#[gpui_kit::test]
+fn the_very_best_have_a_view_of_their_own(cx: &mut TestAppContext) {
+    let d = start(cx);
+    let main = d.main.clone();
+    cx.update(|cx| main.update(cx, |m, cx| m.go(Base::Krass, cx)));
+    d.settle(cx);
+    d.wait(1, cx);
+    assert_eq!(d.main.read_with(cx, |m, _| (m.base, m.shown.len(), m.selected)), (Base::Krass, 1, Some(3)));
+    cx.update(|cx| main.update(cx, |m, cx| m.go(Base::Watch(1), cx)));
+    d.settle(cx);
+    d.wait(1, cx);
+    assert_eq!(d.main.read_with(cx, |m, _| m.shown.len()), 3);
 }
 
 #[gpui_kit::test]

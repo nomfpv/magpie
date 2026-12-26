@@ -122,7 +122,7 @@ impl Store {
                 .background_spawn(async move {
                     let state = api.state()?;
                     // the good ones only when something is new
-                    let news = if unsure || rev != Some(state.rev) { api.deals(None, "deals").ok() } else { None };
+                    let news = if unsure || rev != Some(state.rev) { api.deals(None, "deals", false).ok() } else { None };
                     Ok::<_, String>((state, news))
                 })
                 .await;

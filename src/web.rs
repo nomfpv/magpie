@@ -86,11 +86,19 @@ fn route(app: &App, r: &mut Request) -> Result<Option<Sent>, (u16, String)> {
     let arg = |k: &str| query.split('&').find_map(|p| p.strip_prefix(k)?.strip_prefix('=')).unwrap_or("");
     let answer = match (r.method(), parts.as_slice()) {
         (Method::Get, ["state"]) => {
-            let mut v = app.lock().view();
+            let mut v = {
+                let s = app.lock();
+                let mut v = s.view();
+                v["krass"] = s.gems(app.judged(&s)).into();
+                v
+            };
             v["ai"] = app.eye.as_ref().map_or_else(|| json!({"able": false}), |e| e.view(v["settings"]["ai"].as_str().unwrap_or("")));
             Ok(v)
         }
-        (Method::Get, ["deals"]) => Ok(app.lock().deals(arg("watch").parse().ok(), arg("view"), arg("limit").parse().unwrap_or(100).min(500))),
+        (Method::Get, ["deals"]) => {
+            let s = app.lock();
+            Ok(s.deals(arg("watch").parse().ok(), arg("view"), arg("order") == "best", app.judged(&s), arg("limit").parse().unwrap_or(100).min(500)))
+        }
         (Method::Get, ["deals", id]) => {
             let s = app.lock();
             id.parse().ok().and_then(|id: u64| best(s.ads.values().filter(|a| a.id == id))).map(|a| json!({"deal": s.deal(a)})).ok_or((404, "Diese Anzeige kenne ich nicht mehr.".into()))
@@ -305,6 +313,12 @@ fn change(app: &App, id: &str, body: &Value) -> Answer {
     let other_thing = new.query != old.query;
     if other_thing {
         (new.learned, new.last, new.created) = (0, None, crate::when::now());
+    }
+    // another reach or other prices: what already stands there has to be gone through again
+    let reach = |w: &Watch| (w.query.clone(), w.category, w.radius_km, w.shipping, w.price_min, w.price_max);
+    if reach(&new) != reach(&old) {
+        new.swept = 0;
+        s.sweep.remove(&id);
     }
     if other_thing || new.category != old.category || (new.active && !old.active) {
         new.next = 0;

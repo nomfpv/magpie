@@ -369,6 +369,7 @@ pub struct Settings {
     from: Entity<InputState>,
     to: Entity<InputState>,
     push: bool,
+    only_krass: bool,
     quiet: bool,
     startup: bool,
     line: Option<(String, bool)>,
@@ -409,6 +410,7 @@ impl Settings {
             from: field("23", k.quiet.map_or(23, |q| q.from).to_string(), window, cx),
             to: field("7", k.quiet.map_or(7, |q| q.to).to_string(), window, cx),
             push: k.push,
+            only_krass: k.only_krass,
             quiet: k.quiet.is_some(),
             startup: win::starts_with_windows(),
             line: None,
@@ -439,7 +441,7 @@ impl Settings {
             return cx.notify();
         };
         let body = json!({
-            "plz": plz, "radius_km": radius, "name": text(&self.name), "pickup": text(&self.pickup), "push": self.push,
+            "plz": plz, "radius_km": radius, "name": text(&self.name), "pickup": text(&self.pickup), "push": self.push, "only_krass": self.only_krass,
             "quiet": self.quiet.then(|| json!({ "from": from, "to": to })),
         });
         self.ask("PUT", "/api/settings", body, 20, cx, |s, answer, cx| {
@@ -531,6 +533,12 @@ impl Render for Settings {
                         s.push = *on;
                         cx.notify();
                     })))
+                    .when(self.push, |b| {
+                        b.child(toggle("only-krass", "Nur bei krassen Deals", self.only_krass, cx.listener(|s, on: &bool, _, cx| {
+                            s.only_krass = *on;
+                            cx.notify();
+                        })))
+                    })
                     .child(toggle("quiet", "Nachts still", self.quiet, cx.listener(|s, on: &bool, _, cx| {
                         s.quiet = *on;
                         cx.notify();

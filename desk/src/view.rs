@@ -20,6 +20,7 @@ const ROW: f32 = 88.;
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Base {
     All,
+    Krass,
     Watch(i64),
     Saved,
 }
@@ -168,12 +169,14 @@ impl Main {
         let (watch, view) = match self.base {
             Base::All => (None, self.scope),
             Base::Watch(w) => (Some(w), self.scope),
+            Base::Krass => (None, "krass"),
             Base::Saved => (None, "saved"),
         };
+        let best = self.store.read(cx).config.best;
         self.turn += 1;
         let turn = self.turn;
         cx.spawn(async move |this, cx| {
-            let answer = cx.background_spawn(async move { api.deals(watch, view) }).await;
+            let answer = cx.background_spawn(async move { api.deals(watch, view, best) }).await;
             let _ = this.update(cx, |m, cx| {
                 // meanwhile something else was chosen
                 if m.turn != turn {
@@ -523,6 +526,7 @@ impl Main {
 
     fn side(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let watches = self.store.read(cx).state.as_ref().map(|s| s.watches.clone()).unwrap_or_default();
+        let krass = self.store.read(cx).state.as_ref().map_or(0, |s| s.krass);
         let listed = self.settings.is_none();
         let total = watches.iter().map(|w| w.hits).sum();
         let at = |b: Base| listed && self.base == b;
@@ -542,6 +546,10 @@ impl Main {
             .child(
                 self.entry("all", icon("layers", 16., ink(at(Base::All))).into_any_element(), "Alle Deals".into(), None, total, at(Base::All))
                     .on_click(cx.listener(|m, _, _, cx| m.go(Base::All, cx))),
+            )
+            .child(
+                self.entry("krass", icon("gem", 16., ink(at(Base::Krass))).into_any_element(), "Krasse Deals".into(), None, krass, at(Base::Krass))
+                    .on_click(cx.listener(|m, _, _, cx| m.go(Base::Krass, cx))),
             )
             .child(
                 self.entry("saved", icon("bookmark", 16., ink(at(Base::Saved))).into_any_element(), "Gemerkt".into(), None, 0, at(Base::Saved))
@@ -576,6 +584,7 @@ impl Main {
         let (best, now) = (s.config.best, s.now());
         let title: SharedString = match (self.base, &watch) {
             (Base::Saved, _) => "Gemerkt".into(),
+            (Base::Krass, _) => "Krasse Deals".into(),
             (Base::Watch(_), Some(w)) => w.name.clone().into(),
             (Base::Watch(_), None) => "Suche".into(),
             _ => "Alle Deals".into(),
@@ -628,7 +637,7 @@ impl Main {
                     .flex()
                     .items_center()
                     .gap(px(8.))
-                    .when(self.base != Base::Saved, |b| {
+                    .when(!matches!(self.base, Base::Saved | Base::Krass), |b| {
                         b.child(choices().children([("deals", "Deals"), ("all", "Alle"), ("out", "Aussortiert")].map(|(id, name)| {
                             choice(id, scope == id).child(name).on_click(cx.listener(move |m, _, _, cx| m.set_scope(id, cx)))
                         })))
@@ -654,6 +663,8 @@ impl Main {
                                     s.config.best = !s.config.best;
                                     s.config.save();
                                 });
+                                // the server has more than one list can hold
+                                m.load(cx);
                                 m.rows.scroll_to_item(0, ScrollStrategy::Top);
                                 cx.notify();
                             })),
@@ -781,6 +792,11 @@ impl Main {
             (None, None) => ("Lade …".into(), String::new(), None),
             _ if !filter.is_empty() => (format!("Nichts passt zu „{filter}“"), "Der Filter durchsucht Titel, Text und Ort.".into(), Some(("Filter leeren", 1))),
             _ if self.base == Base::Saved => ("Noch nichts gemerkt".into(), "Drück s bei einem Deal, dann liegt er hier. Angeschriebene landen auch hier.".into(), None),
+            _ if self.base == Base::Krass => (
+                "Gerade nichts Krasses".into(),
+                "Hier landet nur, was weit unter dem üblichen Preis liegt und von der KI geprüft ist.".into(),
+                Some(("Alle Deals zeigen", 3)),
+            ),
             _ if self.scope == "deals" => (
                 "Gerade nichts Lohnendes".into(),
                 format!("magpie schaut {} nach und meldet sich.", every.map_or("weiter".to_string(), |e| format!("alle {}", say::short(e)))),
@@ -795,6 +811,7 @@ impl Main {
                 b.child(button("again", Kind::Plain, None, name).on_click(cx.listener(move |m, _, window, cx| match what {
                     0 => m.load(cx),
                     1 => m.filter.update(cx, |f, cx| f.set_value("", window, cx)),
+                    3 => m.go(Base::All, cx),
                     _ => m.set_scope("all", cx),
                 })))
             },
@@ -1175,6 +1192,10 @@ fn market(w: &Watch, now: i64) -> Div {
                 .when(!m.hist.is_empty(), |b| b.child(histogram(&m).flex_1())),
         )
         .child(div().flex().flex_wrap().gap(px(16.)).child(fact("schaut alle", say::short(w.every_s))).child(fact("nächstes Mal", next)).child(fact("heute neu", say::count(w.today))))
+        .when_some(w.sweep.filter(|_| w.active), |b, x| {
+            let line = format!("Geht alles durch, was in deiner Nähe schon steht: {} von {} Bundesländern, {} Anzeigen gelesen.", x.places - x.left, x.places, say::count(x.read));
+            b.child(div().text_size(px(12.5)).text_color(c(DIM)).child(line))
+        })
         .when_some(w.error.clone(), |b, e| b.child(div().text_color(c(RED)).child(e)))
         .when(w.learning && w.error.is_none(), |b| b.child(div().text_size(px(12.5)).text_color(c(DIM)).child("Lernt noch die Preise. Einschätzungen sind unsicher.")))
 }

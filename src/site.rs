@@ -6,6 +6,9 @@ use std::time::{Duration, Instant};
 const HOST: &str = "https://www.kleinanzeigen.de";
 /// Never two requests closer together than this.
 const GAP: Duration = Duration::from_millis(3500);
+/// The site asks programs not to go further back than this; whoever wants more has to ask more narrowly.
+pub const PAGES: u32 = 5;
+pub const PER_PAGE: u32 = 25;
 const PAGE_MAX: u64 = 6 << 20;
 
 #[derive(Clone, Debug, Default)]
@@ -65,11 +68,13 @@ pub struct Ask {
     /// From and to in euros. Mostly none: the owner's own limits are applied here, and an unlimited page also teaches
     /// the market price.
     pub price: Option<(u32, u32)>,
+    /// A state, see `geo::states`.
+    pub place: Option<u32>,
     pub page: u32,
 }
 
 pub fn search_path(ask: &Ask) -> String {
-    let Ask { query, category, newest, price, page } = ask;
+    let Ask { query, category, newest, price, place, page } = ask;
     let mut slug = String::new();
     for w in query.split_whitespace() {
         if !slug.is_empty() && !slug.ends_with('-') {
@@ -93,10 +98,11 @@ pub fn search_path(ask: &Ask) -> String {
         }
     }
     let slug = slug.trim_matches('-');
-    let sort = if *newest { "sortierung:neuste/" } else { "" };
+    // newest first is what one gets anyway with a price, and the two together the site does not want
+    let sort = if *newest && price.is_none() { "sortierung:neuste/" } else { "" };
     let limit = price.map_or(String::new(), |(from, to)| format!("preis:{from}:{to}/"));
     let pages = if *page > 1 { format!("seite:{page}/") } else { String::new() };
-    let cat = category.map_or(String::new(), |c| format!("c{c}"));
+    let cat = category.map_or(String::new(), |c| format!("c{c}")) + &place.map_or(String::new(), |l| format!("l{l}"));
     if slug.is_empty() {
         // the whole shelf
         return format!("/s-{sort}{limit}{pages}{cat}");
@@ -122,12 +128,12 @@ pub fn parse_search(page: &str, now: i64) -> Page {
             ads.push(ad);
         }
     }
-    let total = page.find(" von ").and_then(|_| {
-        page.match_indices(" von ").find_map(|(i, _)| {
-            let rest = page[i + 5..].get(..40).or_else(|| page.get(i + 5..))?;
-            let (n, after) = rest.split_once(' ')?;
-            after.starts_with("Ergebnis").then(|| number(n)).flatten()
-        })
+    // "1 - 25 von 60.601 Ergebnissen", "1 - 25 von 2.394 TV & Video Kleinanzeigen"
+    let total = page.match_indices(" von ").find_map(|(i, _)| {
+        let mut before = page[..i].rsplit(|c: char| c.is_whitespace() || c == '>');
+        let counts = |s: &str| s.starts_with(|c: char| c.is_ascii_digit()) && s.chars().all(|c| c.is_ascii_digit() || c == '.');
+        let n = page[i + 5..].split(' ').next()?;
+        (before.next().is_some_and(counts) && before.next() == Some("-") && counts(n)).then(|| number(n)).flatten()
     });
     let total = total.unwrap_or(ads.len() as u32);
     Page { ads, total }
@@ -307,6 +313,7 @@ mod tests {
     fn card() {
         let p = parse_search(CARD, 1_798_294_865);
         assert_eq!((p.total, p.ads.len()), (60_601, 1));
+        assert_eq!(parse_search("Preis von 3 bis 5 <h1>1 - 25 von 2.394 TV & Video Kleinanzeigen</h1>", 0).total, 2394);
         let a = &p.ads[0];
         assert_eq!((a.id, a.category, a.title.as_str()), (42, 175, "TV 55\" OLED"));
         assert_eq!(a.price, Price { euro: Some(1300), vb: true, free: false });
@@ -316,11 +323,14 @@ mod tests {
 
     #[test]
     fn addresses() {
-        let path = |query: &str, category, newest, price, page| search_path(&Ask { query: query.into(), category, newest, price, page });
+        let path = |query: &str, category, newest, price, page| search_path(&Ask { query: query.into(), category, newest, price, page, place: None });
         assert_eq!(path("Fernseher 55\" oled", None, true, None, 1), "/s-sortierung:neuste/fernseher-55-oled/k0");
         assert_eq!(path("Kühlschrank", Some(176), false, None, 3), "/s-seite:3/k%C3%BChlschrank/k0c176");
         assert_eq!(path("", Some(175), true, None, 2), "/s-sortierung:neuste/seite:2/c175");
-        assert_eq!(path("playstation 5", Some(279), true, Some((60, 260)), 2), "/s-sortierung:neuste/preis:60:260/seite:2/playstation-5/k0c279");
+        assert_eq!(path("playstation 5", Some(279), true, Some((60, 260)), 2), "/s-preis:60:260/seite:2/playstation-5/k0c279");
+        let near = Ask { category: Some(217), place: Some(3799), price: Some((50, 90)), page: 1, ..Ask::default() };
+        assert_eq!(search_path(&near), "/s-preis:50:90/c217l3799");
+        assert_eq!(search_path(&Ask { query: "e-bike".into(), price: None, newest: true, ..near }), "/s-sortierung:neuste/e-bike/k0c217l3799");
     }
 
     #[test]

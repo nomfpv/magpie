@@ -169,6 +169,11 @@ impl Look {
         }
     }
 
+    /// An offer to grab, not only one without a catch.
+    pub fn confirms(&self) -> bool {
+        self.verdict != "no" && self.points.is_some_and(|p| p >= 7)
+    }
+
     /// The prices say how cheap it is, the model how good it is; both make the score. Where there is little to compare with
     /// the model counts for more. Praise lifts only so far, because the seller has a hand in what the model reads.
     pub fn weigh(&self, score: f64, confidence: f64, trusted: bool) -> f64 {
@@ -636,7 +641,7 @@ mod tests {
         assert_eq!(see(&mut s, &form("no", "scam", true)), (true, false, true));
         assert_eq!(see(&mut s, &form("no", "broken", true)), (false, false, false));
         assert_eq!(see(&mut s, PART), (false, false, false));
-        let out = s.deals(Some(w), "out", 9);
+        let out = s.deals(Some(w), "out", false, true, 9);
         assert_eq!((out["deals"][0]["out"].as_str(), out["deals"][0]["ai"]["problem"].as_str()), (Some("KI: Das ist eine Leinwand, kein Fernseher."), Some("other_thing")));
 
         // cheaper now: an ad like new, and the old look counts no more
@@ -668,6 +673,38 @@ mod tests {
         let look = Look { mark: mark(s.watch(w).unwrap(), &s.ads[&(w, 1)]), ..l("1") };
         keep(&mut s, (w, 1), look);
         assert!(s.ads[&(w, 1)].fits && !s.ads[&(w, 1)].tell);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn the_very_best() {
+        let (mut s, w, dir) = state("gems");
+        s.rate(w, 1);
+        assert_eq!((s.gems(false), s.gems(true)), (1, 0), "nobody has looked at it yet");
+        let see = |s: &mut State, points: u8| {
+            let a = s.ads.get_mut(&(w, 1)).unwrap();
+            // stood there long before the search
+            (a.old_news, a.tell, a.alerted) = (true, false, false);
+            let look = Look { points: Some(points), ..look_at(s, w, r#"{"verdict":"good","problem":"none","sure":true,"line":"Satz.","ask":""}"#) };
+            keep(s, (w, 1), look);
+            let a = s.ads[&(w, 1)].clone();
+            crate::engine::decide(s, a);
+            s.ads[&(w, 1)].tell
+        };
+        assert!(see(&mut s, 9), "a steal is news whenever it came in");
+        assert_eq!((s.gems(true), s.deals(None, "krass", true, true, 9)["deals"].as_array().unwrap().len()), (1, 1));
+        assert!(!see(&mut s, 6) && s.gems(true) == 0);
+        // the phone only for the very best: a good one stays silent
+        s.settings.only_krass = true;
+        assert!(see(&mut s, 9));
+        let mut good = s.ads[&(w, 1)].clone();
+        (good.score, good.old_news, good.tell) = (60.0, false, false);
+        s.ads.insert((w, 1), good.clone());
+        crate::engine::decide(&mut s, good.clone());
+        assert!(!s.ads[&(w, 1)].tell);
+        s.settings.only_krass = false;
+        crate::engine::decide(&mut s, good);
+        assert!(s.ads[&(w, 1)].tell);
         std::fs::remove_dir_all(dir).unwrap();
     }
 

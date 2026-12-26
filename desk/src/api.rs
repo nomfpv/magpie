@@ -14,6 +14,8 @@ pub struct State {
     pub status: Status,
     pub settings: Settings,
     pub ai: Ai,
+    /// How many of the very best there are.
+    pub krass: i64,
     pub watches: Vec<Watch>,
 }
 
@@ -36,6 +38,7 @@ pub struct Settings {
     pub name: String,
     pub pickup: String,
     pub push: bool,
+    pub only_krass: bool,
     pub quiet: Option<Quiet>,
     pub ai: String,
 }
@@ -90,6 +93,16 @@ pub struct Watch {
     pub market: Option<Market>,
     pub today: i64,
     pub hits: i64,
+    pub sweep: Option<Sweep>,
+}
+
+/// How far the way through everything that already stands near home has got, in states.
+#[derive(Deserialize, Default, Clone, Copy, Debug)]
+#[serde(default)]
+pub struct Sweep {
+    pub places: i64,
+    pub left: i64,
+    pub read: i64,
 }
 
 #[derive(Deserialize, Default, Clone, Debug)]
@@ -281,9 +294,9 @@ impl Api {
         serde_json::from_value(json).map_err(|_| "Der Server spricht eine andere Version.".to_string())
     }
 
-    pub fn deals(&self, watch: Option<i64>, view: &str) -> Result<Vec<Deal>, String> {
+    pub fn deals(&self, watch: Option<i64>, view: &str, best: bool) -> Result<Vec<Deal>, String> {
         let watch = watch.map_or("all".to_string(), |w| w.to_string());
-        self.get::<Deals>(&format!("/api/deals?watch={watch}&view={view}&limit=200")).map(|d| d.deals)
+        self.get::<Deals>(&format!("/api/deals?watch={watch}&view={view}&order={}&limit={}", if best { "best" } else { "new" }, if view == "all" { 300 } else { 200 })).map(|d| d.deals)
     }
 
     pub fn deal(&self, id: i64) -> Result<Deal, String> {

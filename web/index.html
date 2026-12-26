@@ -25,6 +25,7 @@
     <button type="button" class="btn new" data-act="new"><i data-icon="plus"></i><span>Neue Suche</span><kbd>n</kbd></button>
     <ul class="navlist fixed">
       <li><a href="#/" data-nav="all"><i data-icon="layers"></i><span>Alle Deals</span><span class="count" id="count-all"></span></a></li>
+      <li><a href="#/krass" data-nav="krass"><i data-icon="gem"></i><span>Krasse Deals</span><span class="count" id="count-krass"></span></a></li>
       <li><a href="#/saved" data-nav="saved"><i data-icon="bookmark"></i><span>Gemerkt</span></a></li>
     </ul>
     <h2 class="side-title">Suchen</h2>
@@ -48,8 +49,9 @@
         <section class="market" id="market" aria-label="Markt" hidden></section>
         <div class="head-tools" id="tools">
           <div class="seg" id="scope" role="group" aria-label="Was anzeigen">
+            <button type="button" data-scope="krass" aria-pressed="false" title="Weit unter dem üblichen Preis und von der KI geprüft">Krass</button>
             <button type="button" data-scope="deals" aria-pressed="true">Deals</button>
-            <button type="button" data-scope="all" aria-pressed="false">Alle Anzeigen</button>
+            <button type="button" data-scope="all" aria-pressed="false" title="Alle passenden Anzeigen">Alle</button>
             <button type="button" data-scope="out" aria-pressed="false" title="Billig, aber von einer Regel aussortiert">Aussortiert</button>
           </div>
           <div class="seg" id="order" role="group" aria-label="Reihenfolge">
@@ -102,6 +104,7 @@
         <fieldset>
           <legend>Benachrichtigungen</legend>
           <label class="switch"><input type="checkbox" name="push"><span>Push an</span></label>
+          <label class="switch"><input type="checkbox" name="only_krass"><span>Nur bei krassen Deals</span></label>
           <label class="switch"><input type="checkbox" name="quiet"><span>Ruhezeit</span></label>
           <div class="pair" id="quiet-times">
             <label>Von (Uhr)<input name="from" type="number" inputmode="numeric" min="0" max="23" class="num"></label>

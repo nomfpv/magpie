@@ -1,6 +1,7 @@
 //! Everything magpie remembers. Small files: `magpie.json` for searches and settings, `ads.jsonl` where every change of
 //! an ad is one appended line (the last one counts), so a scan writes a few kilobytes and not the whole memory.
 
+use crate::sweep::Sweep;
 use crate::worth::{self, Market, Sample};
 use crate::{eye, geo, offer, risk, site, when, words};
 use serde::{Deserialize, Serialize};
@@ -10,8 +11,8 @@ use std::fs;
 use std::io::Write;
 use std::path::PathBuf;
 
-const KEEP_DAYS: i64 = 45;
-const KEEP_ADS: usize = 4000;
+pub const KEEP_DAYS: i64 = 45;
+const KEEP_ADS: usize = 8000;
 /// Fewer comparable ads than this: still learning.
 const LEARNED: usize = 25;
 pub const OK: f64 = 30.0;
@@ -28,6 +29,8 @@ pub struct Settings {
     pub name: String,
     pub quiet: Option<Quiet>,
     pub push: bool,
+    /// The phone rings only for the very best, whatever the single searches say.
+    pub only_krass: bool,
     pub pickup: String,
     /// Who takes the second look, see `eye`.
     pub ai: String,
@@ -35,7 +38,7 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { plz: String::new(), radius_km: Some(50), name: String::new(), quiet: None, push: true, pickup: "heute oder morgen".into(), ai: eye::choice() }
+        Settings { plz: String::new(), radius_km: Some(50), name: String::new(), quiet: None, push: true, only_krass: false, pickup: "heute oder morgen".into(), ai: eye::choice() }
     }
 }
 
@@ -67,6 +70,8 @@ pub struct Watch {
     pub created: i64,
     /// Result pages read so far to learn the prices.
     pub learned: u32,
+    /// When everything that stood there had last been gone through.
+    pub swept: i64,
     #[serde(skip)]
     pub every: i64,
     #[serde(skip)]
@@ -86,7 +91,7 @@ impl Default for Watch {
         Watch {
             id: 0, name: String::new(), query: String::new(), active: true, must: vec![], not: vec![], price_min: None, price_max: None,
             radius_km: None, shipping: true, defects: false, commercial: true, level: "gut".into(), wish: String::new(), category: None, created: 0,
-            learned: 0, every: 0, last: None, next: 0, turn: 0, crowded: false,
+            learned: 0, swept: 0, every: 0, last: None, next: 0, turn: 0, crowded: false,
         }
     }
 }
@@ -242,8 +247,8 @@ pub struct State {
     pub spares: u32,
     /// When each wrong spelling is asked for again.
     pub typos: HashMap<(u32, String), i64>,
-    /// Which page of the cheap ones comes next, and when.
-    pub sweep: HashMap<u32, (u32, i64)>,
+    /// How far the way through everything that already stands there has got.
+    pub sweep: HashMap<u32, Sweep>,
 }
 
 impl State {
@@ -282,10 +287,11 @@ impl State {
         let kept = |a: &Ad| matches!(a.status.as_str(), "saved" | "contacted");
         self.ads.retain(|k, a| ids.contains(&k.0) && (a.t >= since || kept(a)));
         for id in ids {
-            let mut mine: Vec<(i64, u64)> = self.ads.values().filter(|a| a.watch == id && !kept(a)).map(|a| (a.t, a.id)).collect();
+            let mut mine: Vec<(bool, i64, u64)> = self.ads.values().filter(|a| a.watch == id && !kept(a)).map(|a| (a.fits, a.t, a.id)).collect();
             if mine.len() > KEEP_ADS {
+                // what does not fit goes first, then what is oldest
                 mine.sort_unstable();
-                for (_, ad) in &mine[..mine.len() - KEEP_ADS] {
+                for (.., ad) in &mine[..mine.len() - KEEP_ADS] {
                     self.ads.remove(&(id, *ad));
                 }
             }
@@ -401,6 +407,23 @@ impl State {
         let to = to.min(w.price_max.unwrap_or(u32::MAX));
         let from = (median / 16).max(w.price_min.unwrap_or(1)).max(1);
         (to >= 10 && to > from).then_some((from, to))
+    }
+
+    /// The way through everything within reach, and through what is cheap further away.
+    pub fn plan(&self, w: &Watch) -> Sweep {
+        let c = self.category(w);
+        let cheap = self.cheap(w);
+        // whatever costs more than nearly all others is no bargain
+        let high = self.markets.get(&w.id).and_then(|m| m.overview(c)).filter(|o| o.0 >= LEARNED).map(|o| o.3);
+        let states = w.radius_km.map(|r| geo::states(&self.settings.plz, r)).unwrap_or_default();
+        let range = w.price_max.or(high).map(|to| (w.price_min.or(cheap.map(|c| c.0)).unwrap_or(1).max(1), to)).filter(|r| r.1 >= r.0);
+        let near = range.filter(|_| !states.is_empty()).map(|r| (states.as_slice(), r));
+        Sweep::plan(&words::phrasings(&w.query), c.is_some(), near, cheap.filter(|_| w.shipping || near.is_none()))
+    }
+
+    /// Can it be had: close enough, or sent?
+    pub fn reachable(&self, w: &Watch, plz: &str, sent: bool) -> bool {
+        w.shipping && sent || w.radius_km.zip(geo::km(&self.settings.plz, plz)).is_none_or(|(max, km)| km <= max)
     }
 
     pub fn scanned(&mut self) {
@@ -637,10 +660,21 @@ impl State {
         v
     }
 
-    pub fn deals(&self, watch: Option<u32>, view: &str, limit: usize) -> Value {
+    /// Far below what it usually costs, still to be had, and whoever takes the second look has seen it.
+    fn gem(&self, a: &Ad, judged: bool) -> bool {
+        a.grade() == "krass" && a.status != "hidden" && !a.gone && a.risk < risk::HIGH && (!judged || self.seen(a).is_some())
+    }
+
+    pub fn gems(&self, judged: bool) -> usize {
+        self.ads.values().filter(|a| self.gem(a, judged)).map(|a| a.id).collect::<HashSet<_>>().len()
+    }
+
+    /// `judged`: somebody takes a second look; what is still waiting for it counts half.
+    pub fn deals(&self, watch: Option<u32>, view: &str, best: bool, judged: bool, limit: usize) -> Value {
         let now = when::now();
         let wanted = |a: &&Ad| match view {
             "saved" => matches!(a.status.as_str(), "saved" | "contacted"),
+            "krass" => self.gem(a, judged),
             "all" => a.fits && a.status != "hidden",
             // what a rule threw out although the price is low: to see that nothing good is among it
             "out" => a.out.is_some() && !a.wanted && !a.gone && a.status != "hidden" && now - a.t < 7 * 86_400
@@ -651,6 +685,10 @@ impl State {
         v.sort_by_key(|a| (std::cmp::Reverse(a.t), std::cmp::Reverse(a.id), a.watch));
         // one ad found by two searches is one deal
         let mut seen = HashSet::new();
+        let rank = |a: &Ad| if judged && a.out.is_none() && self.seen(a).is_none() { a.score / 2.0 } else { a.score };
+        if best {
+            v.sort_by(|a, b| rank(b).total_cmp(&rank(a)));
+        }
         v.retain(|a| seen.insert(a.id));
         json!({"deals": v.into_iter().take(limit).map(|a| self.deal(a)).collect::<Vec<_>>()})
     }
@@ -671,7 +709,8 @@ impl State {
             "radius_km": w.radius_km, "shipping": w.shipping, "defects": w.defects, "commercial": w.commercial, "level": w.level, "wish": w.wish,
             "category": w.category.map(|c| json!({"id": c, "name": category_name(c)})), "categories": shelves, "every_s": w.every, "last_scan": w.last,
             "next_scan": w.active.then_some(w.next), "learning": m.samples.len() < LEARNED, "error": null, "market": market, "today": today, "hits": hits,
-            "created": w.created,
+            "created": w.created, "swept": (w.swept > 0).then_some(w.swept),
+            "sweep": self.sweep.get(&w.id).filter(|x| x.step().is_some() && x.places > 0).map(|x| json!({"places": x.places, "left": x.left(), "read": x.read})),
         })
     }
 
@@ -891,7 +930,7 @@ mod tests {
         drop(s);
         let s = State::load(dir.clone()).unwrap();
         assert_eq!((s.ads.len(), s.settings.name.as_str(), grade(&s, 110)), (34, "Alex", "krass"));
-        assert_eq!(s.deals(None, "deals", 9)["deals"].as_array().unwrap().len(), 2);
+        assert_eq!(s.deals(None, "deals", false, false, 9)["deals"].as_array().unwrap().len(), 2);
         fs::remove_dir_all(dir).unwrap();
     }
 }

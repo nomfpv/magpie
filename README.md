@@ -145,6 +145,17 @@ There is no login. Keep it on your own network and off the internet.
 
 </details>
 
+### On your desktop
+
+The folder [`desk`](desk) is a native Windows app for the same server: the list, the messages, the searches, a small popup for every
+new deal, and a tray icon that keeps watching while the window is closed. With Rust installed:
+
+```
+powershell -ExecutionPolicy Bypass -File desk\install.ps1
+```
+
+It asks `http://127.0.0.1:3131`. If magpie runs on another machine, enter its address in the settings.
+
 ### Deals on your phone
 
 magpie sends a `POST` to `MAGPIE_PUSH_URL` with the token in the header `X-Magpie`, and expects `{"ok": true}` back:

@@ -1,0 +1,42 @@
+[package]
+name = "magpie-desk"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+description = "magpie as a window of its own: a native desktop client for your magpie server"
+
+# a workspace of its own: the server stays as small as it is
+[workspace]
+
+[[bin]]
+name = "magpie-desk"
+path = "src/main.rs"
+
+[dependencies]
+gpui-kit = "0.9.0"
+futures = "0.3"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+ureq = { version = "3", features = ["json"] }
+
+[target.'cfg(windows)'.dependencies]
+tray-icon = { version = "0.27", default-features = false }
+windows = { version = "0.62", features = ["Win32_Security", "Win32_System_Registry", "Win32_System_Threading", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+
+[dev-dependencies]
+gpui-kit = { version = "0.9.0", features = ["test-support"] }
+
+[target.'cfg(windows)'.build-dependencies]
+winresource = "0.1"
+
+[profile.dev]
+debug = "line-tables-only"
+[profile.dev.package."*"]
+opt-level = 2
+debug = false
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 4
+panic = "abort"
+strip = true

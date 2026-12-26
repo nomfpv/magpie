@@ -15,10 +15,10 @@ const KEEP_ADS: usize = 4000;
 /// Fewer comparable ads than this: still learning.
 const LEARNED: usize = 25;
 pub const OK: f64 = 30.0;
-const GUT: f64 = 52.0;
+pub const GUT: f64 = 52.0;
 const KRASS: f64 = 75.0;
 /// "Zu verschenken" is a shelf of its own, whatever the thing is.
-const GIVEAWAY: u32 = 192;
+pub const GIVEAWAY: u32 = 192;
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(default)]
@@ -135,6 +135,16 @@ pub struct Ad {
     pub said: String,
     /// When it got cheaper.
     pub dropped: Option<i64>,
+    /// Somebody else was first, but the ad is still there.
+    pub reserved: bool,
+    /// When it was free again after that.
+    pub back: Option<i64>,
+    /// Only seen where we asked for cheap ones: such ads must not set the market price.
+    pub aside: bool,
+    /// The seller's wrong spelling, when nobody finds it with the right one.
+    pub slip: Option<String>,
+    /// Why it does not belong to the search.
+    pub out: Option<String>,
     // what we make of it
     pub fits: bool,
     pub fair: Option<f64>,
@@ -205,8 +215,13 @@ pub struct State {
     pub asked: HashMap<String, i64>,
     /// When each way of asking was last used, by search.
     pub looked: HashMap<(u32, usize), i64>,
-    /// The last question that could have waited.
+    /// The last question that could have waited, and how many of them there were.
     pub spare: i64,
+    pub spares: u32,
+    /// When each wrong spelling is asked for again.
+    pub typos: HashMap<(u32, String), i64>,
+    /// Which page of the cheap ones comes next, and when.
+    pub sweep: HashMap<u32, (u32, i64)>,
 }
 
 impl State {
@@ -221,7 +236,7 @@ impl State {
             settings: saved.settings, watches: saved.watches, last_id: saved.last_id, ads: HashMap::new(), markets: HashMap::new(),
             // higher than anything an open page has seen before a restart
             rev: when::now() as u64, dir, log: None, last_scan: None, blocked_until: None, refusals: 0, offline: false, scans: (0, 0),
-            asked: HashMap::new(), looked: HashMap::new(), spare: 0,
+            asked: HashMap::new(), looked: HashMap::new(), spare: 0, spares: 0, typos: HashMap::new(), sweep: HashMap::new(),
         };
         // a half-written last line (power cut) is skipped
         for line in fs::read_to_string(s.dir.join("ads.jsonl")).unwrap_or_default().lines() {
@@ -324,6 +339,8 @@ impl State {
     pub fn forget(&mut self, id: u32) {
         self.ads.retain(|k, _| k.0 != id);
         self.looked.retain(|k, _| k.0 != id);
+        self.typos.retain(|k, _| k.0 != id);
+        self.sweep.remove(&id);
         if let Err(e) = self.tidy() {
             eprintln!("could not tidy up: {e}");
         }
@@ -333,7 +350,7 @@ impl State {
 
     fn sample(w: &Watch, a: &Ad, main: Option<u32>) -> Option<Sample> {
         // what is no such thing must not set its price
-        if a.free || something_else(w, a, main) {
+        if a.free || a.aside || something_else(w, a, main).is_some() {
             return None;
         }
         Some(Sample::new(a.id, &a.title, &a.text, a.category, a.price?, a.t, a.broken(), worth::is_screen(a.category, &w.query)))
@@ -355,6 +372,15 @@ impl State {
         most(self.markets.get(&w.id)?.samples.iter().map(|s| s.category))
     }
 
+    /// Where bargains are: from almost nothing to well below what most cost. None while the prices are not known.
+    pub fn cheap(&self, w: &Watch) -> Option<(u32, u32)> {
+        let (_, median, _, high, _) = self.markets.get(&w.id)?.overview(self.category(w)).filter(|o| o.0 >= LEARNED)?;
+        let to = (f64::from(median) * 0.7).max(f64::from(high) * 0.6) as u32;
+        let to = to.min(w.price_max.unwrap_or(u32::MAX));
+        let from = (median / 16).max(w.price_min.unwrap_or(1)).max(1);
+        (to >= 10 && to > from).then_some((from, to))
+    }
+
     pub fn scanned(&mut self) {
         let now = when::now();
         let day = when::day(now);
@@ -363,13 +389,21 @@ impl State {
     }
 
     /// Everything on a result page: new ads and changed prices. Returns the ones to look at.
-    pub fn take(&mut self, id: u32, found: Vec<site::Found>) -> Vec<u64> {
+    /// `aside`: only cheap ones were asked for.
+    pub fn take(&mut self, id: u32, found: Vec<site::Found>, aside: bool) -> Vec<u64> {
         let now = when::now();
-        let mut fresh = Vec::new();
+        let (mut fresh, mut known) = (Vec::new(), Vec::new());
         // the last hour before the search was set up still is news
         let since = self.watch(id).map_or(0, |w| w.created) - 3600;
         for f in found {
             let price = f.price.euro.filter(|p| *p > 0);
+            // seen again among all the others: now it counts for the market
+            if !aside
+                && let Some(a) = self.ads.get_mut(&(id, f.id)).filter(|a| a.aside)
+            {
+                a.aside = false;
+                known.push(f.id);
+            }
             match self.ads.get(&(id, f.id)) {
                 Some(old) if old.price == price || price.is_none() => continue,
                 Some(old) => {
@@ -382,14 +416,14 @@ impl State {
                     self.ads.insert((id, f.id), Ad {
                         watch: id, id: f.id, path: f.path, category: f.category, title: f.title, text: f.text.chars().take(600).collect(), image: f.image,
                         price, old_price: f.old_price, vb: f.price.vb, free: f.price.free, shipping: f.shipping, direct_buy: f.direct_buy, wanted: f.wanted,
-                        plz: f.plz, place: f.place, t: f.t.unwrap_or(now), seen: now, status: "new".into(), old_news: f.t.is_some_and(|t| t < since), ..Ad::default()
+                        plz: f.plz, place: f.place, t: f.t.unwrap_or(now), seen: now, status: "new".into(), old_news: f.t.is_some_and(|t| t < since), aside, ..Ad::default()
                     });
                 }
             }
             fresh.push(f.id);
         }
         // first all prices, then the verdicts: the ads of one page know each other
-        for ad in &fresh {
+        for ad in fresh.iter().chain(&known) {
             let s = self.watch(id).zip(self.ads.get(&(id, *ad))).and_then(|(w, a)| Self::sample(w, a, self.category(w)));
             if let Some(s) = s {
                 self.markets.entry(id).or_default().add(s);
@@ -415,7 +449,9 @@ impl State {
         let now = when::now();
         a.reasons.clear();
         let verdict = fits(w, &a, self.km(&a), self.category(w));
-        a.fits = verdict.is_some();
+        a.fits = verdict.is_ok();
+        a.slip = verdict.as_ref().ok().and_then(|_| slip(w, &a, self.category(w)));
+        a.out = verdict.as_ref().err().cloned();
 
         // "1 €" with the real price in the text
         let asked = match a.price {
@@ -455,7 +491,7 @@ impl State {
         a.similar.clear();
         if let Some(g) = guess {
             if let Some(p) = asked {
-                a.score = worth::score(f64::from(p), &g) * verdict.unwrap_or(0.0) * if small { 0.4 } else { 1.0 };
+                a.score = worth::score(f64::from(p), &g) * verdict.as_ref().map_or(0.0, |v| *v) * if small { 0.4 } else { 1.0 };
             }
             (a.fair, a.low, a.high, a.basis, a.confidence) = (Some(g.fair), Some(g.low), Some(g.high), g.basis, g.confidence);
             a.similar = g.similar;
@@ -483,6 +519,12 @@ impl State {
         }
         if a.free {
             a.reasons.push((true, "Wird verschenkt".into()));
+        }
+        if let Some(own) = &a.slip {
+            a.reasons.push((true, format!("Falsch geschrieben („{own}“): das finden nur wenige")));
+        }
+        if a.back.is_some() {
+            a.reasons.push((true, "War reserviert und ist wieder frei".into()));
         }
         if let Some(o) = a.old_price {
             a.reasons.push((true, format!("Preis gesenkt, vorher {o} €")));
@@ -545,14 +587,18 @@ impl State {
             "image": a.image, "fair": whole(a.fair), "low": whole(a.low), "high": whole(a.high), "off": off, "score": a.score.round() as u32,
             "grade": a.grade(), "basis": a.basis.round() as u32, "confidence": a.confidence, "risk": a.risk,
             "risk_level": if a.risk >= risk::HIGH { "high" } else if a.risk >= risk::WATCH { "watch" } else { "low" },
-            "reasons": reasons, "seller": a.seller, "status": a.status, "sent": a.sent, "said": a.said, "gone": a.gone, "alerted": a.alerted, "offers": offers, "similar": similar,
+            "reasons": reasons, "seller": a.seller, "status": a.status, "sent": a.sent, "said": a.said, "gone": a.gone, "out": a.out, "alerted": a.alerted, "offers": offers, "similar": similar,
         })
     }
 
     pub fn deals(&self, watch: Option<u32>, view: &str, limit: usize) -> Value {
+        let now = when::now();
         let wanted = |a: &&Ad| match view {
             "saved" => matches!(a.status.as_str(), "saved" | "contacted"),
             "all" => a.fits && a.status != "hidden",
+            // what a rule threw out although the price is low: to see that nothing good is among it
+            "out" => a.out.is_some() && !a.wanted && !a.gone && a.status != "hidden" && now - a.t < 7 * 86_400
+                && a.fair.zip(a.price).is_some_and(|(f, p)| (0.2 * f..0.7 * f).contains(&f64::from(p))),
             _ => a.fits && a.score >= OK && a.status != "hidden" && !a.gone,
         };
         let mut v: Vec<&Ad> = self.ads.values().filter(|a| watch.is_none_or(|w| w == a.watch)).filter(wanted).collect();
@@ -622,36 +668,68 @@ fn no_thing(c: u32) -> bool {
 }
 
 /// Searched, rented out, an accessory, another version, or a car that happens to have "5" and "PS".
-fn something_else(w: &Watch, a: &Ad, main: Option<u32>) -> bool {
-    if a.wanted || words::wanted(&a.title) || words::swap_or_rent(&a.title) || (words::accessory(&a.title, &w.query).is_some() || words::part_for(&a.text, &w.query)) || words::other_version(words::without_denied(&a.title, &w.query), &w.query) {
-        return true;
+fn something_else(w: &Watch, a: &Ad, main: Option<u32>) -> Option<String> {
+    if a.wanted || words::wanted(&a.title) {
+        return Some("Ein Gesuch".into());
+    }
+    if words::swap_or_rent(&a.title) {
+        return Some("Tausch, Miete oder Reparatur".into());
+    }
+    if let Some(part) = words::accessory(&a.title, &w.query) {
+        return Some(format!("Nur Zubehör oder ein Teil („{part}“)"));
+    }
+    if words::part_for(&a.text, &w.query) {
+        return Some("Nur Zubehör oder ein Teil, sagt der Text".into());
+    }
+    if words::other_version(words::without_denied(&a.title, &w.query), &w.query) {
+        return Some("Eine andere Version".into());
     }
     // the form says "Art: Zubehör"
     if words::asks_whole(&w.query) && a.details.iter().any(|d| d.0 == "Art" && (d.1 == "Zubehör" || d.1.starts_with("Weiteres") && d.1.contains("ubehör"))) {
-        return true;
+        return Some("Als Zubehör eingestellt".into());
     }
     // things do get put on the wrong shelf, and those are the best finds: then the title has to say it outright
-    no_thing(a.category) && !main.is_some_and(no_thing) && w.category != Some(a.category) && {
-        let title = words::tokens(&a.title);
-        !words::ways(&w.query, false).iter().any(|way| way.iter().all(|x| words::says(&title, "", x)))
-    }
+    let title = words::tokens(&a.title);
+    let alien = no_thing(a.category) && !main.is_some_and(no_thing) && w.category != Some(a.category)
+        && !words::ways(&w.query, false).iter().any(|way| way.iter().all(|x| words::says(&title, "", x)));
+    alien.then(|| format!("Steht unter {}", category_name(a.category)))
 }
 
-/// None: does not belong here. Otherwise 1, or less while a word may still stand in the part of the text we have not read.
-fn fits(w: &Watch, a: &Ad, km: Option<u32>, main: Option<u32>) -> Option<f64> {
-    if something_else(w, a, main) || (!w.defects && a.broken()) || (!w.commercial && a.seller.as_ref().is_some_and(|s| s.commercial)) {
+/// The wrong spelling that is the only way to this ad.
+fn slip(w: &Watch, a: &Ad, main: Option<u32>) -> Option<String> {
+    let all = words::tokens(&format!("{} {}", a.title, a.text));
+    let glued = all.concat();
+    let ways = words::ways(&w.query, false);
+    if ways.iter().any(|way| way.iter().all(|q| words::says(&all, "", q) || words::synonyms(q).iter().any(|s| words::says(&all, &glued, s)))) {
         return None;
     }
+    let title = words::tokens(&a.title);
+    // German words the site puts together itself, names it does not: "Kaffee-Vollautomat" is found, "Play Station" is not
+    let found_anyway = |q: &str, own: &str| own.contains(' ') && !["iphone", "playstation", "thinkpad", "macbook"].iter().any(|n| q.starts_with(n));
+    ways.iter().flatten().find_map(|q| words::misspelt(&title, q, main == Some(a.category)).filter(|own| !found_anyway(q, own)))
+}
+
+/// Why it does not belong here. Otherwise 1, or less while a word may still stand in the part of the text we have not read.
+fn fits(w: &Watch, a: &Ad, km: Option<u32>, main: Option<u32>) -> Result<f64, String> {
+    if let Some(why) = something_else(w, a, main) {
+        return Err(why);
+    }
+    if !w.defects && a.broken() {
+        return Err(words::broken(&a.title, &a.text).map_or("Defekt".into(), |b| format!("Defekt („{b}“)")));
+    }
+    if !w.commercial && a.seller.as_ref().is_some_and(|s| s.commercial) {
+        return Err("Gewerblicher Anbieter".into());
+    }
     if a.price.is_some_and(|p| w.price_max.is_some_and(|m| p > m) || w.price_min.is_some_and(|m| p < m)) {
-        return None;
+        return Err("Außerhalb deiner Preisgrenzen".into());
     }
     let shelf = |c: u32| c == a.category || a.category == GIVEAWAY;
     if w.category.is_some_and(|c| !shelf(c)) {
-        return None;
+        return Err(format!("Steht unter {}", category_name(a.category)));
     }
     let far = w.radius_km.zip(km).is_some_and(|(max, km)| km > max);
     if far && !(w.shipping && a.shipping) {
-        return None;
+        return Err("Zu weit weg, kein Versand".into());
     }
     // "Typ: Rennräder", "Modell: iPhone 14": what the form says counts as said
     let form: Vec<&str> = a.details.iter().map(|d| d.1.as_str()).collect();
@@ -659,28 +737,28 @@ fn fits(w: &Watch, a: &Ad, km: Option<u32>, main: Option<u32>) -> Option<f64> {
     all.iter_mut().filter(|w| w.ends_with("raeder")).for_each(|w| w.replace_range(w.len() - 6.., "rad"));
     let glued = all.concat();
     // several words forbid only when all of them are there
-    if w.not.iter().map(|n| words::tokens(n)).any(|n| !n.is_empty() && n.iter().all(|x| all.contains(x))) {
-        return None;
+    if let Some(n) = w.not.iter().find(|n| { let n = words::tokens(n); !n.is_empty() && n.iter().all(|x| all.contains(x)) }) {
+        return Err(format!("Enthält „{n}“"));
     }
     let screen = worth::is_screen(a.category, &w.query);
     let inches = words::inches(&a.title, screen);
     // another size or storage said openly needs no second look
     let differs = |mine: Option<u32>, theirs: Option<u32>| mine.zip(theirs).is_some_and(|(m, t)| m != t);
     if differs(words::inches(&w.query, screen), inches) || differs(words::storage(&w.query), words::storage(&a.title)) {
-        return None;
+        return Err("Andere Größe oder anderer Speicher".into());
     }
     let at_home = main.is_none_or(shelf);
     let there = |word: &str| {
-        words::says(&all, &glued, word) || words::misspelt(&all, word) || word.parse().is_ok_and(|n: u32| inches == Some(n)) || words::synonyms(word).iter().any(|s| words::says(&all, &glued, s))
+        words::says(&all, &glued, word) || words::misspelt(&all, word, at_home).is_some() || word.parse().is_ok_and(|n: u32| inches == Some(n)) || words::synonyms(word).iter().any(|s| words::says(&all, &glued, s))
     };
     // "Fernseher" on the television shelf needs no such word in the ad
     let given = |q: &str| main == Some(a.category) && !words::synonyms(q).is_empty();
     let lacks = |way: &Vec<String>| way.iter().filter(|q| !matches!(q.as_str(), "zoll" | "gb" | "und" | "mit" | "fuer") && !given(q) && !there(q)).count();
     let missing = words::ways(&w.query, at_home).iter().map(lacks).min().unwrap_or(0) + w.must.iter().filter(|m| !there(m)).count();
     if missing > 0 && a.checked.is_some() {
-        return None;
+        return Err("Deine Suchwörter fehlen".into());
     }
-    Some(if at_home { 1.0 } else { 0.7 } * if missing > 0 { 0.75 } else { 1.0 })
+    Ok(if at_home { 1.0 } else { 0.7 } * if missing > 0 { 0.75 } else { 1.0 })
 }
 
 /// The commonest categories with their names, most ads first.
@@ -730,17 +808,17 @@ mod tests {
             ("PS5 Disc Edition", 279, true), ("Playstation 5 Slim", 279, true), ("PS 5 mit Controller", 279, true), ("PS5 wie neu", 305, true), ("PlayStation 4 mit 5 Spielen", 279, false),
             ("VW Tiguan 190 PS 5 Türen", 216, false), ("VW Golf 5 75PS", 216, false), ("Nintendo Switch", 279, false),
         ] {
-            assert_eq!(fits(&w, &ad(title, category), None, Some(279)).is_some(), want, "{title}");
+            assert_eq!(fits(&w, &ad(title, category), None, Some(279)).is_ok(), want, "{title}");
         }
         let bikes = Watch { query: "rennrad".into(), ..Watch::default() };
         let mut trek = ad("Trek Domane AL5", 217);
-        assert!(fits(&bikes, &trek, None, Some(217)).is_none());
+        assert!(fits(&bikes, &trek, None, Some(217)).is_err());
         trek.details = vec![("Typ".into(), "Rennräder".into())];
-        assert!(fits(&bikes, &trek, None, Some(217)).is_some());
+        assert!(fits(&bikes, &trek, None, Some(217)).is_ok());
         trek.details.push(("Art".into(), "Zubehör".into()));
-        assert!(fits(&bikes, &trek, None, Some(217)).is_none());
+        assert!(fits(&bikes, &trek, None, Some(217)).is_err());
         let car = Watch { query: "auto".into(), ..Watch::default() };
-        assert!(!something_else(&car, &ad("VW Polo", 216), Some(216)));
+        assert!(something_else(&car, &ad("VW Polo", 216), Some(216)).is_none());
     }
 
     #[test]
@@ -755,13 +833,13 @@ mod tests {
         page.push(found(2, "Samsung Fernseher 55 Zoll defekt", 40));
         page.push(found(3, "Wandhalterung für Fernseher 55 Zoll", 10));
         page.push(found(4, "Samsung Fernseher 32 Zoll", 40));
-        s.take(id, page);
+        s.take(id, page, false);
         let grade = |s: &State, ad| s.ads[&(id, ad)].grade();
         assert_eq!(["krass", "normal", "normal", "normal", "normal"], [1, 2, 3, 4, 110].map(|a| grade(&s, a)), "{}", s.ads[&(id, 1)].score);
         // the price of one drops
-        assert_eq!(s.take(id, vec![found(110, "Samsung Fernseher 55 Zoll", 150)]), [110]);
+        assert_eq!(s.take(id, vec![found(110, "Samsung Fernseher 55 Zoll", 150)], false), [110]);
         assert_eq!((grade(&s, 110), s.ads[&(id, 110)].old_price), ("krass", Some(340)));
-        assert!(s.take(id, vec![found(110, "Samsung Fernseher 55 Zoll", 150)]).is_empty());
+        assert!(s.take(id, vec![found(110, "Samsung Fernseher 55 Zoll", 150)], false).is_empty());
         s.settings.name = "Alex".into();
         s.save();
         drop(s);
@@ -800,14 +878,14 @@ mod bench {
             let main = w.category.or_else(|| most(ads.values().filter(|a| a.watch == w.id).map(|a| a.category)));
             let samples: Vec<Sample> = ads.values().filter(|a| a.watch == w.id).filter_map(|a| State::sample(w, a, main)).collect();
             if std::env::var("MAGPIE_OUT").is_ok() {
-                for a in ads.values().filter(|a| a.watch == w.id && something_else(w, a, main)) {
+                for a in ads.values().filter(|a| a.watch == w.id && something_else(w, a, main).is_some()) {
                     println!("OUT {:<10} [{}] {:>6} {:<14} {}", w.name, a.category, a.price.unwrap_or(0), words::accessory(&a.title, &w.query).unwrap_or(if a.wanted || words::wanted(&a.title) { "-gesucht" } else if words::swap_or_rent(&a.title) { "-tausch" } else if words::part_for(&a.text, &w.query) { "-text" } else if words::other_version(&a.title, &w.query) { "-version" } else { "-shelf" }), a.title);
                 }
             }
             if std::env::var("MAGPIE_LOST").is_ok() {
-                for a in ads.values().filter(|a| a.watch == w.id && !something_else(w, a, main) && main == Some(a.category)) {
+                for a in ads.values().filter(|a| a.watch == w.id && something_else(w, a, main).is_none() && main == Some(a.category)) {
                     let read = Ad { checked: Some(1), ..a.clone() };
-                    if fits(w, &read, None, main).is_none() {
+                    if fits(w, &read, None, main).is_err() {
                         println!("LOST {:<10} {:>6} {:<12} {}", w.name, a.price.unwrap_or(0), words::broken(&a.title, &a.text).unwrap_or("-words"), a.title);
                     }
                 }

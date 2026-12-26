@@ -55,9 +55,20 @@ pub struct Detail {
     pub reserved: bool,
 }
 
-/// `price` and `sort` filters stay out of the address: they are applied here, and the unfiltered page also teaches the
-/// market price.
-pub fn search_path(query: &str, category: Option<u32>, newest: bool, page: u32) -> String {
+/// What to ask for. Without a query it is the whole shelf.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Ask {
+    pub query: String,
+    pub category: Option<u32>,
+    pub newest: bool,
+    /// From and to in euros. Mostly none: the owner's own limits are applied here, and an unlimited page also teaches
+    /// the market price.
+    pub price: Option<(u32, u32)>,
+    pub page: u32,
+}
+
+pub fn search_path(ask: &Ask) -> String {
+    let Ask { query, category, newest, price, page } = ask;
     let mut slug = String::new();
     for w in query.split_whitespace() {
         if !slug.is_empty() && !slug.ends_with('-') {
@@ -81,14 +92,15 @@ pub fn search_path(query: &str, category: Option<u32>, newest: bool, page: u32) 
         }
     }
     let slug = slug.trim_matches('-');
-    let sort = if newest { "sortierung:neuste/" } else { "" };
-    let pages = if page > 1 { format!("seite:{page}/") } else { String::new() };
+    let sort = if *newest { "sortierung:neuste/" } else { "" };
+    let limit = price.map_or(String::new(), |(from, to)| format!("preis:{from}:{to}/"));
+    let pages = if *page > 1 { format!("seite:{page}/") } else { String::new() };
     let cat = category.map_or(String::new(), |c| format!("c{c}"));
     if slug.is_empty() {
         // the whole shelf
-        return format!("/s-{sort}{pages}{cat}");
+        return format!("/s-{sort}{limit}{pages}{cat}");
     }
-    format!("/s-{sort}{pages}{slug}/k0{cat}")
+    format!("/s-{sort}{limit}{pages}{slug}/k0{cat}")
 }
 
 fn number(s: &str) -> Option<u32> {
@@ -260,8 +272,8 @@ impl Client {
         answer.body_mut().with_config().limit(PAGE_MAX).lossy_utf8(true).read_to_string().map_err(|e| Trouble::Net(e.to_string()))
     }
 
-    pub fn search(&mut self, query: &str, category: Option<u32>, newest: bool, page: u32) -> Result<Page, Trouble> {
-        let s = self.get(&search_path(query, category, newest, page))?;
+    pub fn search(&mut self, ask: &Ask) -> Result<Page, Trouble> {
+        let s = self.get(&search_path(ask))?;
         let found = parse_search(&s, when::now());
         // an empty result still is a result page; anything else is a wall
         if found.ads.is_empty() && !s.contains("srchrslt") {
@@ -302,9 +314,11 @@ mod tests {
 
     #[test]
     fn addresses() {
-        assert_eq!(search_path("Fernseher 55\" oled", None, true, 1), "/s-sortierung:neuste/fernseher-55-oled/k0");
-        assert_eq!(search_path("Kühlschrank", Some(176), false, 3), "/s-seite:3/k%C3%BChlschrank/k0c176");
-        assert_eq!(search_path("", Some(175), true, 2), "/s-sortierung:neuste/seite:2/c175");
+        let path = |query: &str, category, newest, price, page| search_path(&Ask { query: query.into(), category, newest, price, page });
+        assert_eq!(path("Fernseher 55\" oled", None, true, None, 1), "/s-sortierung:neuste/fernseher-55-oled/k0");
+        assert_eq!(path("Kühlschrank", Some(176), false, None, 3), "/s-seite:3/k%C3%BChlschrank/k0c176");
+        assert_eq!(path("", Some(175), true, None, 2), "/s-sortierung:neuste/seite:2/c175");
+        assert_eq!(path("playstation 5", Some(279), true, Some((60, 260)), 2), "/s-sortierung:neuste/preis:60:260/seite:2/playstation-5/k0c279");
     }
 
     #[test]

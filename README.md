@@ -25,7 +25,10 @@
 - If you like: price, radius, shipping, words that must or must not be there, a category, broken things too, no shops
 - As many searches as you want, each with its own idea of what is worth a call: *Alles Passende*, *Gute* or *Nur krasse*
 - Looks under other names as well ("PS5" is a PlayStation 5, a "Couch" is a sofa), and through the whole category
-- Forgives typing errors, because nobody else finds the "Fehrnseher"
+- Asks for wrong spellings, too. The site finds only what is written, so nobody else sees the "Fehrnseher" or the "Playstaion 5"
+- Goes through all cheap ads several times a day, because a price that fell stands nowhere at the top
+- Looks again at good ones that were reserved, and tells you when they are free again
+- *Aussortiert* shows what was cheap but broke a rule, and which one, so you can see that nothing good got lost
 - Things on the wrong shelf still count, cars with "5" and "PS" in the title do not
 - Goes back over everything that came in while it was switched off, and looks again at ads whose price may drop
 
@@ -45,7 +48,7 @@
 <details>
 <summary><b>Smelling scams</b></summary>
 
-- New accounts, prepayment, contact outside the site, prices that cannot be true
+- New accounts, prepayment, payment links, foreign numbers, contact outside the site, prices that cannot be true
 - Says what speaks for an ad and what against it
 - Marks suspicious ads and leaves them in the list, so a real bargain is never lost to a guess
 

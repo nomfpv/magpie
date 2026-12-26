@@ -40,6 +40,12 @@ const PAYMENT: &[(&str, i32, &str)] = &[
     ("whatsapp", 24, "Will über WhatsApp schreiben"),
     ("whats app", 24, "Will über WhatsApp schreiben"),
     ("telegram", 40, "Will über Telegram schreiben"),
+    ("bitcoin", 45, "Will Kryptowährung"),
+    ("krypto", 40, "Will Kryptowährung"),
+    ("zahlungslink", 40, "Schickt einen Zahlungslink"),
+    ("bezahllink", 40, "Schickt einen Zahlungslink"),
+    ("echtzeitueberweisung", 14, "Will Echtzeitüberweisung"),
+    ("kurier", 25, "Ein Kurier soll es abwickeln"),
     ("nur versand", 16, "Nur Versand, keine Abholung"),
     ("keine abholung", 20, "Keine Abholung möglich"),
     ("abholung nicht moeglich", 20, "Keine Abholung möglich"),
@@ -68,6 +74,12 @@ pub fn look(i: &Input) -> Risk {
     }
     if mail(&all) {
         add(35, "E-Mail-Adresse im Text: will weg von Kleinanzeigen".into());
+    }
+    if iban(&all) {
+        add(30, "Kontonummer (IBAN) im Text".into());
+    }
+    if abroad(&all) {
+        add(35, "Telefonnummer aus dem Ausland".into());
     }
     if phone(&all) {
         add(12, "Telefonnummer im Text".into());
@@ -133,6 +145,20 @@ fn mail(s: &str) -> bool {
     s.split_whitespace().any(|w| w.split_once('@').is_some_and(|(a, b)| a.len() > 1 && b.contains('.') && b.len() > 4))
 }
 
+/// DE12 3456 ...
+fn iban(s: &str) -> bool {
+    let c: Vec<char> = s.chars().filter(|c| !c.is_whitespace()).collect();
+    c.windows(22).enumerate().any(|(i, w)| w[0] == 'D' && w[1] == 'E' && w[2..].iter().all(char::is_ascii_digit) && !(i > 0 && c[i - 1].is_ascii_uppercase()))
+}
+
+/// A number of a country nobody here sells from; the neighbours do.
+fn abroad(s: &str) -> bool {
+    s.match_indices('+').any(|(i, _)| {
+        let d: String = s[i + 1..].chars().take_while(|c| c.is_ascii_digit() || matches!(c, ' ' | '/' | '-' | '(' | ')')).filter(char::is_ascii_digit).collect();
+        (10..=14).contains(&d.len()) && !["49", "43", "41", "31", "32", "33", "352", "420", "45", "48"].iter().any(|p| d.starts_with(p))
+    })
+}
+
 fn phone(s: &str) -> bool {
     let mut run = String::new();
     for c in s.chars().chain(['x']) {
@@ -194,6 +220,7 @@ mod tests {
     #[test]
     fn finds_contacts_and_decoys() {
         assert!(phone("Tel 0151 / 234 567 89") && !phone("Modell 42PFL5405 1234567890123456"));
+        assert!(iban("Konto DE12 3456 7890 1234 5678 90 bitte") && !iban("Modell DE123456") && abroad("Schreib +44 7911 123456") && !abroad("+49 151 23456789") && !abroad("PS5 +2 Controller"));
         assert!(mail("schreib an kim@example.com") && !mail("50@home"));
         assert_eq!(real_price("Preis 350€, Neupreis 900 €", 1), Some(350));
         assert_eq!(real_price("Neupreis war 900 €", 100), None);

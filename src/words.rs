@@ -202,7 +202,9 @@ fn defect(title: &str, text: &str) -> Option<(&'static str, bool)> {
     for (place, s) in [title, text].into_iter().enumerate() {
         let t = tokens(s);
         for (i, w) in t.iter().enumerate() {
-            let Some(hit) = BROKEN.iter().find(|b| w == *b || (b.len() > 8 && w.starts_with(*b))) else { continue };
+            // "deffekt", "kapput"
+            let sound = if matches!(w.as_bytes()[0], b'd' | b'k') && w.len() < 11 { plain(w) } else { String::new() };
+            let Some(hit) = BROKEN.iter().find(|b| w == *b || (b.len() > 8 && w.starts_with(*b)) || matches!(**b, "defekt" | "defekte" | "defektes" | "kaputt") && plain(b) == sound) else { continue };
             // "nichts ist kaputt oder gebrochen"
             let far = if i > 0 && matches!(t[i - 1].as_str(), "oder" | "und" | "noch") { 5 } else { 3 };
             let denied = t[i.saturating_sub(far)..i].iter().any(|p| NOT.contains(&p.as_str()) || p == "nix");
@@ -282,7 +284,7 @@ const PARTS: &[&str] = &["huelle", "huellen", "case", "cover", "schutzhuelle", "
     "tvhalterung", "standfuss", "standfuesse", "staender", "mainboard", "motherboard", "tcon", "backlight", "powerboard", "ersatzteil", "ersatzteile", "karton", "leerkarton", "originalverpackung", "verpackung", "anleitung",
     "bedienungsanleitung", "adapter", "kabel", "armband", "ersatzakku", "gehaeuse", "dockingstation", "kopfpolster", "ohrpolster", "aufkleber", "poster", "schrank", "lowboard", "sideboard", "sessel",
     "kuehler", "kuehlkoerper", "backplate", "wasserblock", "waterblock", "luefter", "riser", "tisch", "kommode", "regal", "moebel", "attrappe", "dummy", "reparatur", "wartung", "reparaturservice",
-    "rueckglas", "akkudeckel", "replicator", "portreplikator", "docstation", "mount", "kugellager", "praesentationsbox", "leer",
+    "rueckglas", "akkudeckel", "replicator", "portreplikator", "docstation", "mount", "kugellager", "praesentationsbox", "leer", "podest", "wohnwand", "board", "rack", "anbauwand", "fernsehbank", "tvbank",
 ];
 const WITH: &[&str] = &["m", "inkl", "inklusive", "incl", "mit", "samt", "plus", "und", "nebst", "zzgl", "ohne", "integriertem", "ink", "viel", "viele", "vielen", "neuer", "neuem"];
 
@@ -299,7 +301,7 @@ fn extra(t: &[String], asked: &[String], title: &str) -> Option<&'static str> {
     t.iter().enumerate().find_map(|(i, w)| {
         // "Fugendüse", "Vormotorfilter", "Rennlenkrad" are also these
         let ends = |e: &str| matches!(e, "duese" | "filter" | "buerste" | "behaelter" | "zubehoer" | "aufsatz" | "lenkrad" | "headset") && w.ends_with(e);
-        let hit = EXTRAS.iter().find(|e| w == *e || ends(e))?;
+        let hit = EXTRAS.iter().find(|e| w == *e || ends(e) || (e.len() >= 8 && !asked.contains(w) && near(w, e)))?;
         // "Akku 91 %", "78 % Akku", "Akku neu": how the battery is doing; "Akku-Stielsauger": what it runs on
         let state = |w: &String| w.trim_end_matches("prozent").parse::<u32>().is_ok_and(|n| (60..=100).contains(&n));
         if matches!(*hit, "akku" | "batterie") && i > 0 && t[..i].iter().any(|w| asked.contains(w))
@@ -379,8 +381,12 @@ pub fn accessory(title: &str, query: &str) -> Option<&'static str> {
         return Some("Zubehör");
     }
     for (i, w) in t.iter().enumerate() {
-        let hit = PARTS.iter().find(|p| w == *p || (p.len() >= 5 && w.len() > p.len() && w.ends_with(*p)));
+        let hit = PARTS.iter().find(|p| w == *p || (p.len() >= 5 && w.len() > p.len() && w.ends_with(*p)) || (p.len() >= 10 && near(w, p)));
         let Some(hit) = hit else { continue };
+        // a "TV Board" is furniture, a "Logicboard" is not
+        if *hit == "board" && !w.starts_with("tv") && !w.starts_with("fernseh") && !(w == hit && i > 0 && matches!(t[i - 1].as_str(), "tv" | "fernseh" | "fernseher")) {
+            continue;
+        }
         let computer = matches!(*hit, "gehaeuse" | "kuehler" | "luefter" | "mainboard" | "netzteil" | "wasserblock") && t[..i].iter().any(|w| matches!(w.as_str(), "pc" | "gamingpc" | "computer" | "rechner"));
         let fans = *hit == "luefter" && i > 0 && t[i - 1].parse::<u32>().is_ok();
         if adjective(w) || computer || fans || comes_along(&t, i, &asked) || seat_too(&tokens(title), &asked, hit) {
@@ -453,15 +459,166 @@ pub fn asks_whole(query: &str) -> bool {
     tokens(query).iter().any(|w| WHOLE.contains(&w.as_str()))
 }
 
-/// "Fehrnseher", "Samsumg", "Kafeevollautomat": one slip in a long word, two in a very long one.
-pub fn misspelt(all: &[String], want: &str) -> bool {
+/// The seller's own spelling of `want`: "Fehrnseher", "Samsumg", "I Phone", "Playstaion5".
+/// `at_home`: it stands where such things are sold, so a short word may be off by any letter: "Dysen".
+pub fn misspelt(all: &[String], want: &str, at_home: bool) -> Option<String> {
     let w = tokens(want);
-    let [w] = w.as_slice() else { return false };
-    if w.len() < 6 || !w.bytes().all(|b| b.is_ascii_lowercase()) {
+    let [w] = w.as_slice() else { return None };
+    let name = w.trim_end_matches(|c: char| c.is_ascii_digit());
+    let number = &w[name.len()..];
+    if name.len() < 5 {
+        return None;
+    }
+    all.iter().enumerate().find_map(|(i, t)| {
+        let own = t.trim_end_matches(|c: char| c.is_ascii_digit());
+        let next = all.get(i + 1);
+        // a number behind the name has to be the same, glued to it or not
+        let counts = |n: &str| number.is_empty() || n == number;
+        let near = |t: &str| near(t, name) || at_home && name.len() == 5 && t.len() >= 4 && t != name && t.as_bytes()[0] == name.as_bytes()[0] && !TWINS.contains(&(name, t)) && slips(t.as_bytes(), name.as_bytes()) == 1;
+        if near(own) && (counts(&t[own.len()..]) || own == t && next.is_some_and(|n| counts(n))) {
+            return Some(t.clone());
+        }
+        // one word written as two; the second may have the number at its end
+        let n = next.filter(|_| own == t && w.len() >= 6)?;
+        let rest = n.trim_end_matches(|c: char| c.is_ascii_digit());
+        let both = format!("{own}{rest}");
+        let same = both == name || (name.len() >= 8 && own.len() > 1 && rest.len() > 1 && near(&both));
+        (same && !rest.is_empty() && (counts(&n[rest.len()..]) || rest == n && all.get(i + 2).is_some_and(|x| counts(x)))).then(|| format!("{t} {n}"))
+    })
+}
+
+/// Real words that are one slip away from another.
+const TWINS: &[(&str, &str)] = &[("tablet", "tablett"), ("roller", "rollen"), ("gitarre", "zigarre"), ("drucker", "trucker"), ("monitor", "motor"), ("lampe", "rampe"), ("kamera", "kammer"), ("bagger", "bugger"), ("sessel", "kessel")];
+
+/// Is `t` most likely `w`, typed badly? Not when it is `w`.
+fn near(t: &str, w: &str) -> bool {
+    let letters = |s: &str| s.bytes().all(|b| b.is_ascii_lowercase());
+    if t == w || w.len() < 5 || t.len() < 4 || t.len().abs_diff(w.len()) > 2 || !letters(t) || !letters(w) || TWINS.contains(&(t, w)) || TWINS.contains(&(w, t)) {
         return false;
     }
-    let most = if w.len() >= 10 { 2 } else { 1 };
-    all.iter().any(|t| t.len().abs_diff(w.len()) <= most && t.as_bytes()[0] == w.as_bytes()[0] && slips(t.as_bytes(), w.as_bytes()) <= most)
+    if plain(t) == plain(w) {
+        return true;
+    }
+    let (a, b) = (t.as_bytes(), w.as_bytes());
+    let n = slips(a, b);
+    let swapped = n == 1 && a.len() == b.len() && {
+        let sorted = |x: &[u8]| {
+            let mut x = x.to_vec();
+            x.sort_unstable();
+            x
+        };
+        sorted(a) == sorted(b)
+    };
+    match n {
+        1 if w.len() == 5 => swapped && a[0] == b[0],
+        1 => a[0] == b[0] || swapped || w.len() >= 8,
+        2 if w.len() >= 9 && a[0] == b[0] => {
+            // two slips at one spot are another word: "Gartenbank" and "Gartenbahn"
+            let front = a.iter().zip(b).take_while(|(x, y)| x == y).count();
+            let back = a.iter().rev().zip(b.iter().rev()).take_while(|(x, y)| x == y).count();
+            b.len().saturating_sub(front + back) > 2
+        }
+        _ => false,
+    }
+}
+
+/// How a word sounds: "Fehrnseher" and "Fernseer", "deffekt" and "defekt" are the same.
+fn plain(w: &str) -> String {
+    let b = w.as_bytes();
+    let mut out = String::with_capacity(w.len());
+    let mut i = 0;
+    while i < b.len() {
+        let (c, step) = match (b[i], b.get(i + 1)) {
+            (b'p', Some(b'h')) => ("f", 2),
+            (b't', Some(b'h')) | (b'd', Some(b't')) => ("t", 2),
+            (b'c', Some(b'k')) => ("k", 2),
+            (b't', Some(b'z')) => ("z", 2),
+            (b'i', Some(b'e')) => ("i", 2),
+            (b'c', Some(b'h')) => ("ch", 2),
+            (b'h', _) if i > 0 && matches!(b[i - 1], b'a' | b'e' | b'i' | b'o' | b'u') => ("", 1),
+            (b'c', _) => ("k", 1),
+            (b'y', _) => ("i", 1),
+            (b'v', _) => ("f", 1),
+            _ => (w.get(i..=i).unwrap_or(""), 1),
+        };
+        if !c.is_empty() && !out.ends_with(c) {
+            out.push_str(c);
+        }
+        i += step;
+    }
+    out
+}
+
+/// Slips nobody could work out.
+const KNOWN: &[(&str, &[&str])] = &[
+    ("playstation", &["playstaion", "playstion", "playstadion", "playsation"]), ("iphone", &["i phone", "ifone", "iphon", "ihpone"]), ("samsung", &["samsumg", "samsun"]), ("fernseher", &["fehrnseher", "fernseh", "fernsehr", "fernsehen"]),
+    ("macbook", &["mackbook", "macbok"]), ("nintendo", &["nintedo", "nitendo"]), ("dyson", &["dayson", "dison"]), ("kaffeevollautomat", &["kafeevollautomat", "kaffevollautomat"]),
+];
+/// So many wrong spellings are asked for.
+const TYPOS: usize = 40;
+
+/// How sellers misspell the words of a search, the likeliest first. The site finds only what is written, so nobody
+/// else sees those ads: "fehrnseher" alone had 130 of them.
+pub fn typos(query: &str) -> Vec<String> {
+    let t: Vec<String> = query.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(String::from).collect();
+    let right: Vec<Vec<String>> = phrasings(query).iter().map(|p| tokens(p)).collect();
+    let mut found: Vec<(usize, String)> = Vec::new();
+    for (i, w) in t.iter().enumerate().filter(|(_, w)| w.chars().count() >= 5 && w.chars().all(char::is_alphabetic)) {
+        for (rank, wrong) in slipped(w) {
+            let mut x = t.clone();
+            x[i] = wrong;
+            let x = x.join(" ");
+            if !right.contains(&tokens(&x)) && !found.iter().any(|f| f.1 == x) {
+                found.push((rank, x));
+            }
+        }
+    }
+    found.sort_by_key(|f| f.0);
+    found.into_iter().take(TYPOS).map(|f| f.1).collect()
+}
+
+/// One word, wrong in the usual ways, each with its rank: 0 is the likeliest.
+fn slipped(w: &str) -> Vec<(usize, String)> {
+    let c: Vec<char> = w.chars().collect();
+    let mut out: Vec<(usize, String)> = KNOWN.iter().filter(|k| k.0 == w).flat_map(|k| k.1).map(|x| (0, x.to_string())).collect();
+    let mut add = |rank: usize, from: usize, len: usize, new: &str| {
+        let x: String = c[..from].iter().chain(new.chars().collect::<Vec<_>>().iter()).chain(&c[from + len..]).collect();
+        if x != w {
+            out.push((rank, x));
+        }
+    };
+    let vowel = |x: char| "aeiouäöüy".contains(x);
+    for i in 0..c.len() {
+        let next = c.get(i + 1).copied().unwrap_or(' ');
+        // by ear
+        if c[i] == next {
+            add(1, i, 2, &c[i].to_string());
+        }
+        for (right, wrong) in [("ph", "f"), ("ck", "k"), ("th", "t"), ("tz", "z"), ("ie", "i"), ("ei", "ie"), ("ä", "e"), ("ü", "u"), ("ö", "o"), ("ä", "a"), ("ß", "s"), ("y", "i"), ("v", "f"), ("dt", "t"), ("oo", "u"), ("ch", "sch"), ("c", "k"), ("ng", "g"), ("mm", "m")] {
+            if right.chars().eq(c[i..].iter().copied().take(right.chars().count())) {
+                add(2, i, right.chars().count(), wrong);
+            }
+        }
+        if vowel(c[i]) && next == 'h' {
+            add(2, i + 1, 1, "");
+        } else if vowel(c[i]) && "rnml".contains(next) && c.get(i + 2).is_some_and(|x| !vowel(*x)) {
+            add(3, i + 1, 0, "h");
+        }
+        // by hand: swapped, left out, the key next to it
+        if i > 0 && next != ' ' && next != c[i] {
+            add(3 + i % 2, i, 2, &format!("{next}{}", c[i]));
+        }
+        if i > 0 && next != c[i] && c[i - 1] != c[i] {
+            add(3 + (i + 1) % 2, i, 1, "");
+        }
+        if let Some(x) = [('m', "n"), ('n', "m"), ('b', "p"), ('d', "t"), ('t', "d"), ('k', "g"), ('g', "k"), ('s', "z"), ('z', "s")].iter().find(|x| x.0 == c[i] && i > 0) {
+            add(5, i, 1, x.1);
+        }
+        if i > 0 && !vowel(c[i]) && vowel(c[i - 1]) && vowel(next) {
+            add(5, i, 1, &format!("{0}{0}", c[i]));
+        }
+    }
+    out
 }
 
 /// How many letters were left out, added, wrong or swapped.
@@ -490,7 +647,7 @@ pub fn phrasings(query: &str) -> Vec<String> {
             out.push(s);
         }
     };
-    for (long, short) in [("playstation ", "ps"), ("nintendo switch", "switch"), ("macbook ", "mac book "), ("thinkpad ", "think pad "), ("xbox series ", "xbox ")] {
+    for (long, short) in [("playstation ", "ps"), ("nintendo switch", "switch"), ("macbook ", "mac book "), ("iphone ", "i phone "), ("thinkpad ", "think pad "), ("xbox series ", "xbox ")] {
         let q = t.join(" ");
         if q.contains(long) {
             add(q.replacen(long, short, 1));
@@ -519,6 +676,10 @@ pub fn ways(query: &str, at_home: bool) -> Vec<Vec<String>> {
     let first = tokens(query);
     let loose = |p: &[String]| p.len() < first.len() && p[0] == "switch" && !at_home;
     let mut out: Vec<Vec<String>> = phrasings(query).iter().map(|p| tokens(p)).collect();
+    // "Geforce 4070 Super": where graphics cards are sold, the number says it all
+    if at_home && let [kind, number] = first.as_slice() && matches!(kind.as_str(), "rtx" | "gtx" | "rx") && number.len() >= 3 {
+        out.push(vec![number.clone()]);
+    }
     out.retain(|p| *p == first || !(p.is_empty() || loose(p) || (p[0] == "xbox" && p.len() < first.len())));
     out
 }
@@ -627,7 +788,7 @@ mod tests {
 
     #[test]
     fn only_a_part() {
-        for (t, q) in [("Staubbehälter für Dyson V11", "dyson"), ("Dyson LED Fugendüse", "dyson"), ("Vormotorfilter Dyson", "dyson"), ("Miele Produkte Entkalker und Reiniger für Kaffeevollautomaten", "kaffeevollautomat"),
+        for (t, q) in [("Staubbehälter für Dyson V11", "dyson"), ("Dyson LED Fugendüse", "dyson"), ("Vormotorfilter Dyson", "dyson"), ("Fehrnseher Podest", "fernseher"), ("Schwarzes TV Rack aus Glas", "fernseher"), ("Hemnes TV Board", "fernseher"), ("Besta IKEA TV Wohnwand Kombination", "fernseher"), ("Miele Produkte Entkalker und Reiniger für Kaffeevollautomaten", "kaffeevollautomat"),
             ("iPhone 14 Pro Rückglas neu", "iphone 14"), ("PS4 und PS5 Spiele", "playstation 5"), ("Lenovo ThinkPad Thunderbolt 3 Dock Type 40AC mit Netzteil", "thinkpad"), ("Dyson Staubsaugerzubehör", "dyson"),
             ("2x IBM ThinkPad Port Replicator II", "thinkpad"), ("Ferrari Rennlenkrad PS5", "playstation 5"), ("Original Akku für Sony PlayStation 5", "playstation 5"), ("iPhone 14 Akku neu", "iphone 14"), ("Couch Tisch", "sofa"), ("Sofa Tisch/ Couch Tisch", "sofa"), ("Couch Sessel neuwertig", "sofa"), ("Couchtisch Holz", "sofa"),
             ("ThinkPad T14 Gehäuse DE-Tastatur TrackPoint", "thinkpad"), ("Gartentisch mit Sofa", "sofa"), ("POLSTERREINIGUNG Sofa, Sessel, Stühle", "sofa")]
@@ -639,7 +800,7 @@ mod tests {
             ("Apple iPhone 14 Pro Max 256 GB Gold – optisch wie neu – OVP", "iphone 14"), ("Kaffeevollautomat automatisch reinigend", "kaffeevollautomat"), ("iPhone 14 PRO ▪︎ 91% akku", "iphone 14"), ("iPhone 14 Pro 128g Akku 78 mit ovp", "iphone 14"),
             ("Sony PlayStation 5 mit SteelSeries Arctis Nova 1 Headset", "playstation 5"), ("Dyson V11 Extra Akku-Stielsauger 545 Watt", "dyson"), ("Gaming PC i7-14700, RTX 4070ti 32GB RAM, Lianli O11 Gehäuse Wakü", "rtx 4070"),
             ("Gemütliches hochwertiges Sofa / Couch in grau von Möbel Peters", "sofa"), ("PS5 Slim / 2 Controller / 1 Ladestation", "playstation 5"), ("RTX 4070Ti Phoenix 3 lüfter", "rtx 4070"), ("ASUS ROG Strix G17 rtx 4070 Ryzen 9 32 ram ddr5", "rtx 4070"), ("Gemütliches Schlafsofa in Rot mit Bettkasten und 4 Kissen", "sofa"),
-            ("Curved LG 55 ZOLL Fernseher m.Standfuß", "fernseher"), ("Dyson V15s Detect Submarine – Top Zustand – neue Bürste", "dyson"), ("Sitzgarnitur: 2 Sessel, 2-Sitzer & 3-Sitzer Sofa, blau", "sofa"), ("Korbmöbel-Set mit 2-Sitzer-Sofa, Sessel und Couchtisch", "sofa")]
+            ("Curved LG 55 ZOLL Fernseher m.Standfuß", "fernseher"), ("Samsung Fernseher mit Wohnwand", "fernseher"), ("iPhone 14 Pro 256 GB Logicboard getauscht", "iphone 14"), ("LG TV inkl. Soundboard", "fernseher"), ("Dyson V15s Detect Submarine – Top Zustand – neue Bürste", "dyson"), ("Sitzgarnitur: 2 Sessel, 2-Sitzer & 3-Sitzer Sofa, blau", "sofa"), ("Korbmöbel-Set mit 2-Sitzer-Sofa, Sessel und Couchtisch", "sofa")]
         {
             assert_eq!(accessory(t, q), None, "{t}");
         }
@@ -679,7 +840,7 @@ mod tests {
     #[test]
     fn parts() {
         let all = tokens("Samsumg Fehrnseher 55 zoll");
-        assert!(misspelt(&all, "fernseher") && misspelt(&all, "samsung") && !misspelt(&all, "monitor") && !misspelt(&tokens("RTX 3090"), "3080"));
+        assert!(misspelt(&all, "fernseher", false).is_some() && misspelt(&all, "samsung", false).is_some() && misspelt(&all, "monitor", false).is_none() && misspelt(&tokens("RTX 3090"), "3080", false).is_none());
         assert_eq!(phrasings("fernseher 55"), ["fernseher 55", "tv 55", "smarttv 55"]);
         assert_eq!(phrasings("Playstation 5"), ["Playstation 5", "ps5", "playstation5"]);
         assert_eq!(phrasings("rtx 3080"), ["rtx 3080", "rtx3080"]);
@@ -710,6 +871,30 @@ mod tests {
         assert!(accessory("TV Schrank Eiche", "schrank").is_none());
         assert!(pickup_only("Nur an Selbstabholer.") && pickup_only("Kein Versand") && pickup_only("Nur Abholung in Mannheim") && !pickup_only("Versand oder Abholung"));
         assert!(wanted("Suche iPhone 14") && !wanted("iPhone 14 zu verkaufen"));
+    }
+
+    #[test]
+    fn typing_errors() {
+        for (ad, want) in [("Playstaion 5", "playstation"), ("Playstadion 5", "playstation"), ("Playstaion5 Slim", "playstation5"), ("Play Staion 5", "playstation5"), ("Play Station 5", "playstation"), ("I Phone 14", "iphone"), ("Iphnoe 14", "iphone"), ("Ihpone", "iphone"),
+            ("pihone 14", "iphone"), ("Fernseer", "fernseher"), ("Ferseher", "fernseher"), ("Kaffe Vollautomat", "kaffeevollautomat"), ("Kafeevolautomat", "kaffeevollautomat"), ("Grafikarte", "grafikkarte"), ("Dysno V8", "dyson"), ("Daison", "dyson"), ("Think Pad", "thinkpad"),
+            ("Renrad", "rennrad"), ("Kuhlschrank", "Kühlschrank"), ("Nintedo", "nintendo")]
+        {
+            // too far for so short a word, but not among vacuum cleaners
+            assert_eq!(misspelt(&tokens(ad), want, false).is_some(), ad != "Daison", "{ad}");
+        }
+        for (ad, want) in [("Gartenbahn", "gartenbank"), ("Holz Tablett", "tablet"), ("Playstation 4", "playstation5"), ("Motor", "monitor"), ("Tyson Handschuhe", "dyson"), ("Mein Phone 14", "iphone"), ("Playmobil Station", "playstation"), ("iPhone 14", "iphone")] {
+            assert_eq!(misspelt(&tokens(ad), want, false), None, "{ad}");
+        }
+        assert!(misspelt(&tokens("Dysen V8"), "dyson", true).is_some() && misspelt(&tokens("Daison"), "dyson", true).is_none() && misspelt(&tokens("Bosch"), "dyson", true).is_none());
+        let t = typos("Playstation 5");
+        assert!((20..=TYPOS).contains(&t.len()) && t.iter().all(|x| x.ends_with(" 5")) && t.contains(&"playstaion 5".into()) && !t.contains(&"play station 5".into()), "{t:?}");
+        let t = typos("fernseher");
+        assert!(["fehrnseher", "ferneseher", "fernseer", "fernsehr", "ferseher"].iter().filter(|x| t.contains(&x.to_string())).count() >= 4, "{t:?}");
+        assert!(typos("Kühlschrank").contains(&"kuhlschrank".into()) && typos("kaffeevollautomat").contains(&"kafeevollautomat".into()) && typos("grafikkarte").contains(&"grafikarte".into()));
+        assert!(typos("ps5").is_empty() && typos("rtx 4070").is_empty());
+        assert!(broken("TV", "ist leider deffekt").is_some() && broken("PS5 kapput", "").is_some() && broken("TV", "nicht deffekt").is_none());
+        assert!(accessory("PS5 Contoller", "playstation 5").is_some() && accessory("Wandhalterrung Fernseher", "fernseher").is_some());
+        assert!(ways("rtx 4070", true).contains(&vec!["4070".to_string()]) && ways("rtx 4070", false).len() == 2);
     }
 
     #[test]

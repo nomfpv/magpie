@@ -347,6 +347,7 @@ function row(d) {
   const flags = [];
   if (d.risk_level === 'high') flags.push(h('span', { class: 'flag bad' }, icon('alert'), 'Betrugsverdacht'));
   else if (d.risk_level === 'watch') flags.push(h('span', { class: 'flag warn' }, icon('alert'), 'genau hinsehen'));
+  if (d.out) flags.push(h('span', { class: 'flag' }, d.out));
   if (d.gone) flags.push(h('span', { class: 'flag' }, 'weg'));
   if (d.status === 'contacted') flags.push(h('span', { class: 'flag done' }, icon('check'), 'angeschrieben'));
   else if (d.status === 'saved') flags.push(h('span', { class: 'flag done' }, icon('bookmark'), 'gemerkt'));
@@ -387,7 +388,7 @@ function renderList() {
   const focusId = document.activeElement?.closest('.row')?.dataset.id;
   let prev = null;
   for (const d of deals) {
-    const sig = JSON.stringify([d.title, d.price, d.old_price, d.status, d.gone, d.grade, d.risk_level, d.off, d.image]);
+    const sig = JSON.stringify([d.title, d.out, d.price, d.old_price, d.status, d.gone, d.grade, d.risk_level, d.off, d.image]);
     let li = old.get(d.id);
     if (!li) {
       li = h('li', { 'data-key': d.id }, row(d));
@@ -421,6 +422,7 @@ function renderList() {
     const w = S.base.v === 'w' && watchById(S.base.id);
     if (S.base.v === 'w' && !w) showEmpty('Diese Suche gibt es nicht mehr', 'Sie wurde vermutlich gelöscht.', ['Zu allen Deals', () => { location.hash = '#/'; }]);
     else if (S.scope === 'deals') showEmpty('Gerade nichts Lohnendes', w ? `magpie schaut alle ${short(w.every_s)} nach und meldet sich. Du kannst auch alle passenden Anzeigen ansehen.` : 'magpie schaut weiter. Du kannst auch alle passenden Anzeigen ansehen.', ['Alle Anzeigen zeigen', () => setScope('all')]);
+    else if (S.scope === 'out') showEmpty('Nichts aussortiert', 'Hier steht, was billig ist, aber an einer Regel gescheitert ist: Zubehör, defekt, zu weit weg.');
     else showEmpty('Noch keine Anzeigen', 'Kommt nichts, sind die Regeln vielleicht zu streng.', w ? ['Regeln ändern', () => openDialog(w)] : null);
   }
 }

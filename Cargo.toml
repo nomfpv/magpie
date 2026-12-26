@@ -1,6 +1,6 @@
 [package]
 name = "magpie"
-version = "0.4.0"
+version = "0.4.1"
 edition = "2024"
 license = "MIT"
 description = "watches kleinanzeigen for you and only calls when something shiny turns up"

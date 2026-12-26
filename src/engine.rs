@@ -251,7 +251,7 @@ fn look(app: &App, w: u32, query: &str) -> Result<(), Trouble> {
         // the last one is the oldest; paid places are at the top
         let oldest = found.ads.last().and_then(|a| a.t);
         let more = found.ads.len() >= 20 && oldest.is_some_and(|t| t > since + 60 && t > started - 2 * DAY);
-        if !newest(app, w, found.ads, query, page == 1, shelf, ask.price.is_some()) || !more {
+        if !newest(app, w, found.ads, query, (page == 1).then_some(if shelf { Way::Shelf } else if way == 0 { Way::Main } else { Way::Other }), ask.price.is_some()) || !more {
             break;
         }
     }
@@ -307,8 +307,15 @@ fn sweep(app: &App, w: u32, page: u32, query: &str) -> Result<(), Trouble> {
     Ok(())
 }
 
+enum Way {
+    Main,
+    Other,
+    Shelf,
+}
+
+/// `first`: what the first page of a look was asked with.
 /// False when the search was edited or removed while we were asking.
-fn newest(app: &App, w: u32, ads: Vec<Found>, query: &str, first: bool, shelf: bool, aside: bool) -> bool {
+fn newest(app: &App, w: u32, ads: Vec<Found>, query: &str, first: Option<Way>, aside: bool) -> bool {
     let now = when::now();
     let mut s = app.lock();
     fine(&mut s);
@@ -325,15 +332,16 @@ fn newest(app: &App, w: u32, ads: Vec<Found>, query: &str, first: bool, shelf: b
     let several = words::phrasings(query).len() > 1 || s.watch(w).is_some_and(|x| s.category(x).is_some());
     let active = s.watches.iter().filter(|w| w.active).count() as i64;
     let night = (1..6).contains(&when::hour(now));
-    if let Some(x) = s.watch_mut(w).filter(|_| first) {
+    if let Some((x, way)) = s.watch_mut(w).zip(first) {
         x.last = Some(now);
         x.turn = x.turn.wrapping_add(1);
-        if shelf {
+        match way {
             // more comes in here than we could ever read
-            x.crowded |= span < 60;
-        } else {
-            // about six new ads per look: a busy search every minute, a quiet one every few
-            x.every = (6 * span / times.len().max(1) as i64).clamp(60, 240) / if several { 2 } else { 1 } * if night { 2 } else { 1 };
+            Way::Shelf => x.crowded |= span < 60,
+            // about six new ads per look: a busy search every minute, a quiet one every few. A rare name for the thing
+            // must not slow down the common one
+            Way::Main => x.every = (6 * span / times.len().max(1) as i64).clamp(60, 240) / if several { 2 } else { 1 } * if night { 2 } else { 1 },
+            Way::Other => {}
         }
         // all searches share one slow pace; a third of it stays free for reading and comparing
         x.every = x.every.max(30).max(10 * active);

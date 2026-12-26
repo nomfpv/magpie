@@ -87,7 +87,7 @@ fn route(app: &App, r: &mut Request) -> Result<Option<Sent>, (u16, String)> {
     let answer = match (r.method(), parts.as_slice()) {
         (Method::Get, ["state"]) => {
             let mut v = app.lock().view();
-            v["ai"] = app.eye.as_ref().map_or_else(|| json!({"able": false}), |e| e.view());
+            v["ai"] = app.eye.as_ref().map_or_else(|| json!({"able": false}), |e| e.view(v["settings"]["ai"].as_str().unwrap_or("")));
             Ok(v)
         }
         (Method::Get, ["deals"]) => Ok(app.lock().deals(arg("watch").parse().ok(), arg("view"), arg("limit").parse().unwrap_or(100).min(500))),
@@ -332,6 +332,9 @@ fn settings(app: &App, body: &Value) -> Answer {
     }
     if new.quiet.is_some_and(|q| q.from > 23 || q.to > 23) {
         return no("Ruhezeiten sind volle Stunden von 0 bis 23.");
+    }
+    if !crate::eye::known(&new.ai) {
+        return no("Diese KI kenne ich nicht.");
     }
     new.quiet = new.quiet.filter(|q| q.from != q.to);
     new.name = new.name.trim().chars().take(40).collect();

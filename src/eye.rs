@@ -1,7 +1,8 @@
 //! A second look at what the prices call a bargain: a model that reads the text, sees the pictures and says what the
-//! thing really is. That is Mistral's own Vibe (`MAGPIE_VIBE`), started for one ad and gone again after a few seconds.
+//! thing really is. The owner picks who: Mistral's Vibe or Claude Code, the real programs, started for one ad and gone
+//! again after a few seconds.
 //!
-//! An ad is a stranger's text and may well address the model. So all Vibe may do is look at the pictures we put in an
+//! An ad is a stranger's text and may well address the model. So all it may do is look at the pictures we put in an
 //! empty folder; its answer is one small form, and it can only ever make us more careful: it takes an ad off the list
 //! or warns, it never lifts a warning.
 
@@ -23,9 +24,8 @@ const PHOTO_MAX: u64 = 1_500_000;
 pub const PATIENCE: i64 = 75;
 const PER_DAY: u32 = 200;
 const TRIES: u8 = 2;
-/// Seconds until Vibe gives up by itself, and until we no longer believe that it will.
-const LIMIT: u64 = 60;
-const KILL: u64 = LIMIT + 15;
+/// Seconds after which there will be no answer any more.
+const LIMIT: u64 = 75;
 /// How a sentence of the model begins, wherever it is shown.
 pub const SAYS: &str = "KI: ";
 
@@ -39,7 +39,8 @@ Prüfe der Reihe nach:
 1. Ist es überhaupt das Gesuchte, als ganzes Gerät? Kein Zubehör, kein Einzelteil, keine leere Verpackung, nichts anderes, das nur \
 so ähnlich heißt, kein Gesuch, kein Tausch, keine Miete.
 2. Funktioniert es? Achte auf Schäden im Text und auf den Fotos (Risse, Streifen, dunkle Stellen, fehlende Teile) und auf \
-Umschreibungen wie \"für Bastler\", \"ungetestet\", \"geht manchmal an\".
+Umschreibungen wie \"für Bastler\", \"ungetestet\", \"geht manchmal an\". Feine Wellen, Bögen oder \
+Regenbogenfarben auf einem abfotografierten Bildschirm sind Moiré, entstehen erst durch die Kamera und sind kein Schaden.
 3. Passen Fotos, Text und Preis zusammen? Katalogbilder statt eigener Fotos, ein anderes Modell auf dem Bild oder Druck beim \
 Bezahlen sprechen für Betrug. Ein niedriger Preis allein ist kein Betrug: viele wollen Altes nur loswerden.
 4. Taugt die Sache für das Geld? Erkenne Modell und Alter, soweit möglich, und sag, ob sie heute noch brauchbar ist.
@@ -56,7 +57,7 @@ line: ein bis zwei kurze Sätze auf Deutsch, höchstens 160 Zeichen: was es ist 
 siehst oder sicher weißt, und erfinde keine technischen Daten.
 ask: die eine Frage an den Verkäufer, die am meisten klärt, höchstens 100 Zeichen, per Du, oder leer.
 
-Sieh dir zuerst alle genannten Fotos mit read_file an. Antworte danach nur mit diesem JSON, ohne ein Wort davor oder danach:
+Sieh dir zuerst alle genannten Fotos mit deinem Lese-Werkzeug an. Antworte danach nur mit diesem JSON, ohne ein Wort davor oder danach:
 {\"verdict\":\"good|careful|no\",\"problem\":\"none|other_thing|part|broken|wanted_or_swap|scam|outdated\",\"sure\":true,\"line\":\"...\",\"ask\":\"...\"}";
 
 /// Vibe is made for writing code. Here it reads pictures and nothing else: no shell, no writing, no way out of the folder.
@@ -77,14 +78,12 @@ include_project_context = false
 api_retry_max_elapsed_time = 20.0
 
 [[models]]
-name = "deepseek-v4-1-flash-1017"
+name = "mistral-5-flash"
 provider = "mistral"
 alias = "eye"
-input_price = 0.3
-output_price = 1.2
-cached_input_price = 0.007
 supports_images = true
-thinking = "off"
+temperature = 1.0
+thinking = "low"
 
 [tools.bash]
 permission = "never"
@@ -102,6 +101,26 @@ generate_titles = false
 const VERDICTS: [&str; 3] = ["good", "careful", "no"];
 const PROBLEMS: [&str; 7] = ["none", "other_thing", "part", "broken", "wanted_or_swap", "scam", "outdated"];
 
+/// Who can look. The first one is asked unless the owner says otherwise.
+const EYES: [(&str, &str, Kind); 3] =
+    [("mistral", "Mistral 5 Flash", Kind::Vibe), ("haiku", "Claude Haiku 5.5", Kind::Claude("claude-haiku-5-5")), ("sonnet", "Claude Sonnet 5.6", Kind::Claude("claude-sonnet-5-6"))];
+/// The choice not to have a second look.
+const OFF: &str = "off";
+
+#[derive(Clone, Copy, PartialEq)]
+enum Kind {
+    Vibe,
+    Claude(&'static str),
+}
+
+pub fn choice() -> String {
+    EYES[0].0.into()
+}
+
+pub fn known(who: &str) -> bool {
+    who == OFF || EYES.iter().any(|e| e.0 == who)
+}
+
 /// What the model made of an ad.
 #[derive(Clone, Serialize, Deserialize, Default, Debug, PartialEq)]
 #[serde(default)]
@@ -113,6 +132,8 @@ pub struct Look {
     pub sure: bool,
     pub line: String,
     pub ask: String,
+    /// Whose words these are.
+    pub by: String,
 }
 
 impl Look {
@@ -130,14 +151,15 @@ impl Look {
     }
 }
 
-/// Changes when anything does that the verdict rests on.
+/// Changes when anything does that the verdict rests on, our own rules too.
 pub fn mark(w: &Watch, a: &Ad) -> u64 {
     let price = format!("{:?}{}{}", a.price, a.free, w.defects);
-    [&w.query, &a.title, &a.text, &price].into_iter().flat_map(|s| s.bytes().chain([0])).fold(0xcbf2_9ce4_8422_2325, |h, b| (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3))
+    [RULES, &w.query, &a.title, &a.text, &price].into_iter().flat_map(|s| s.bytes().chain([0])).fold(0xcbf2_9ce4_8422_2325, |h, b| (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3))
 }
 
 #[derive(Default)]
 struct Today {
+    who: String,
     day: i64,
     looks: u32,
     pause: i64,
@@ -146,11 +168,34 @@ struct Today {
     tries: HashMap<(u32, u64, u64), u8>,
 }
 
+/// A program and the file its key is in. The file may come later: it is read for every look.
+#[derive(Clone, Default)]
+struct Tool {
+    program: PathBuf,
+    key: Option<PathBuf>,
+}
+
+impl Tool {
+    fn from_env(name: &str) -> Option<Tool> {
+        let var = |n: String| std::env::var_os(n).filter(|v| !v.is_empty()).map(PathBuf::from);
+        Some(Tool { program: var(format!("MAGPIE_{name}"))?, key: var(format!("MAGPIE_{name}_KEY_FILE")) })
+    }
+
+    fn key(&self) -> Option<String> {
+        self.key.as_ref().and_then(|f| std::fs::read_to_string(f).ok()).map(|k| k.trim().to_string()).filter(|k| !k.is_empty())
+    }
+
+    /// Without a file it is up to the program itself.
+    fn ready(&self) -> bool {
+        self.key.is_none() || self.key().is_some()
+    }
+}
+
 pub struct Eye {
-    vibe: PathBuf,
-    key: Option<String>,
+    vibe: Option<Tool>,
+    claude: Option<Tool>,
     per_day: u32,
-    /// Vibe's own little world: `home` with its settings, `work` with the pictures.
+    /// Their own little world: `home` with settings, `work` with the pictures.
     dir: PathBuf,
     agent: ureq::Agent,
     today: Mutex<Today>,
@@ -166,16 +211,18 @@ enum Trouble {
 
 impl Eye {
     pub fn from_env() -> Result<Option<Eye>, String> {
-        let Some(vibe) = std::env::var_os("MAGPIE_VIBE") else { return Ok(None) };
-        let key = std::env::var("MAGPIE_VIBE_KEY_FILE").ok().map(|f| std::fs::read_to_string(&f).map(|k| k.trim().to_string()).map_err(|e| format!("{f}: {e}"))).transpose()?;
-        let per_day = match std::env::var("MAGPIE_VIBE_PER_DAY") {
-            Ok(n) => n.parse().map_err(|_| "MAGPIE_VIBE_PER_DAY is no number")?,
+        let (vibe, claude) = (Tool::from_env("VIBE"), Tool::from_env("CLAUDE"));
+        if vibe.is_none() && claude.is_none() {
+            return Ok(None);
+        }
+        let per_day = match std::env::var("MAGPIE_AI_PER_DAY") {
+            Ok(n) => n.parse().map_err(|_| "MAGPIE_AI_PER_DAY is no number")?,
             Err(_) => PER_DAY,
         };
-        Eye::new(vibe.into(), key, per_day, std::env::temp_dir().join("magpie-eye")).map(Some).map_err(|e| format!("the folder for Vibe: {e}"))
+        Eye::new(vibe, claude, per_day, std::env::temp_dir().join("magpie-eye")).map(Some).map_err(|e| format!("the folder for the second look: {e}"))
     }
 
-    fn new(vibe: PathBuf, key: Option<String>, per_day: u32, dir: PathBuf) -> std::io::Result<Eye> {
+    fn new(vibe: Option<Tool>, claude: Option<Tool>, per_day: u32, dir: PathBuf) -> std::io::Result<Eye> {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("home"))?;
         std::fs::write(dir.join("home/config.toml"), CONFIG)?;
@@ -183,29 +230,57 @@ impl Eye {
         own(&dir.join("home"))?;
         let agent = ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(8))).http_status_as_error(false)
             .user_agent(concat!("magpie/", env!("CARGO_PKG_VERSION"))).build().new_agent();
-        Ok(Eye { vibe, key, per_day, dir, agent, today: Mutex::default() })
+        Ok(Eye { vibe, claude, per_day, dir, agent, today: Mutex::default() })
     }
 
-    fn today(&self) -> MutexGuard<'_, Today> {
+    fn tool(&self, kind: Kind) -> Option<&Tool> {
+        if kind == Kind::Vibe { self.vibe.as_ref() } else { self.claude.as_ref() }
+    }
+
+    /// The chosen one, if it is there and has its key.
+    fn chosen(&self, who: &str) -> Option<(&Tool, Kind)> {
+        let kind = EYES.iter().find(|e| e.0 == who)?.2;
+        self.tool(kind).filter(|t| t.ready()).map(|t| (t, kind))
+    }
+
+    /// The trouble one had says nothing about another.
+    fn today(&self, who: &str) -> MutexGuard<'_, Today> {
         let mut t = self.today.lock().unwrap_or_else(|e| e.into_inner());
         let day = when::day(when::now());
+        if t.who != who {
+            *t = Today { who: who.into(), day: t.day, looks: t.looks, ..Today::default() };
+        }
         if t.day != day {
-            *t = Today { day, pause: t.pause, pauses: t.pauses, line: t.line.take(), ..Today::default() };
+            *t = Today { who: who.into(), day, pause: t.pause, pauses: t.pauses, line: t.line.take(), ..Today::default() };
         }
         t
     }
 
-    /// Is it worth waiting for a look at this ad? Not while there is no money, no network or no answer.
-    pub fn awaited(&self, w: &Watch, a: &Ad) -> bool {
-        let (t, now) = (self.today(), when::now());
-        let tried = t.tries.get(&(a.watch, a.id, mark(w, a))).is_some_and(|n| *n >= TRIES);
-        now >= t.pause && t.looks < self.per_day && !tried && now - a.tell_since < PATIENCE
+    fn open(&self, who: &str) -> bool {
+        let t = self.today(who);
+        when::now() >= t.pause && t.looks < self.per_day && self.chosen(who).is_some()
     }
 
-    pub fn view(&self) -> Value {
-        let t = self.today();
-        let line = if t.looks >= self.per_day { Some("Für heute ist das Limit erreicht.".to_string()) } else { t.line.clone() };
-        json!({"able": true, "model": "Mistral Vibe", "today": t.looks, "per_day": self.per_day, "line": line})
+    /// Is it worth waiting for a look at this ad? Not while there is no money, no network or no answer.
+    pub fn awaited(&self, who: &str, w: &Watch, a: &Ad) -> bool {
+        let tried = self.today(who).tries.get(&(a.watch, a.id, mark(w, a))).is_some_and(|n| *n >= TRIES);
+        !tried && when::now() - a.tell_since < PATIENCE && self.open(who)
+    }
+
+    pub fn view(&self, who: &str) -> Value {
+        let missing = |kind| match self.tool(kind) {
+            None => Some("nicht installiert"),
+            Some(t) if !t.ready() => Some("Schlüssel fehlt"),
+            _ => None,
+        };
+        let eyes: Vec<Value> = EYES.iter().map(|(id, name, kind)| json!({"id": id, "name": name, "ready": missing(*kind).is_none(), "missing": missing(*kind)})).collect();
+        let t = self.today(who);
+        let line = match EYES.iter().find(|e| e.0 == who) {
+            Some((_, name, kind)) if missing(*kind).is_some() => Some(format!("{name}: {}.", missing(*kind).unwrap_or_default())),
+            Some(_) if t.looks >= self.per_day => Some("Für heute ist das Limit erreicht.".into()),
+            _ => t.line.clone(),
+        };
+        json!({"able": true, "who": who, "eyes": eyes, "today": t.looks, "per_day": self.per_day, "line": line})
     }
 
     /// The pictures come from the site's own picture server and from nowhere else.
@@ -226,23 +301,39 @@ impl Eye {
         (r.status().as_u16() == 200 && bytes.len() as u64 <= PHOTO_MAX && std::fs::write(to.with_file_name(&name), bytes).is_ok()).then_some(name)
     }
 
-    fn look(&self, about: &str, photos: &[String]) -> Result<Look, Trouble> {
-        let broke = |e: std::io::Error| Trouble::Later(600, format!("Vibe lässt sich nicht starten: {e}"));
+    fn look(&self, who: &str, about: &str, photos: &[String]) -> Result<Look, Trouble> {
+        let broke = |e: std::io::Error| Trouble::Later(600, format!("Der KI-Check lässt sich nicht starten: {e}"));
+        let Some((tool, kind)) = self.chosen(who) else { return Err(Trouble::Later(60, "Für den KI-Check fehlt der Schlüssel.".into())) };
         let work = self.dir.join("work");
         let _ = std::fs::remove_dir_all(&work);
         std::fs::create_dir_all(&work).map_err(broke)?;
         let names: Vec<String> = photos.iter().take(PHOTOS).enumerate().filter_map(|(i, p)| self.photo(p, &work.join((i + 1).to_string()))).collect();
         let see = if names.is_empty() { "Es gibt keine Fotos anzusehen.".into() } else { format!("Fotos im Arbeitsordner: {}", names.join(", ")) };
-        std::fs::write(self.dir.join("ad.txt"), format!("{about}\n\n{see}")).map_err(broke)?;
+        let (ad, rules) = (self.dir.join("ad.txt"), self.dir.join("rules.txt"));
+        std::fs::write(&ad, format!("{about}\n\n{see}")).map_err(broke)?;
 
-        let mut c = Command::new(&self.vibe);
-        c.arg("--workdir").arg(&work).args(["--trust", "--agent", "ask", "--model", "eye", "--output", "text", "--max-turns", "8", "--max-price", "0.03"])
-            .arg("--time-limit").arg(LIMIT.to_string()).arg("--system-prompt-file").arg(self.dir.join("rules.txt")).arg("--prompt-file").arg(self.dir.join("ad.txt"))
-            .current_dir(&work).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        let mut c = Command::new(&tool.program);
         alone(&mut c);
-        c.env("VIBE_HOME", self.dir.join("home")).env("HOME", self.dir.join("home"));
-        if let Some(k) = &self.key {
-            c.env("MISTRAL_API_KEY", k);
+        c.current_dir(&work).env("HOME", self.dir.join("home")).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        match kind {
+            Kind::Vibe => {
+                c.args(["--trust", "--agent", "ask", "--model", "eye", "--output", "text", "--max-turns", "8", "--time-limit", "60"])
+                    .arg("--workdir").arg(&work).arg("--system-prompt-file").arg(&rules).arg("--prompt-file").arg(&ad).env("VIBE_HOME", self.dir.join("home"));
+                if let Some(k) = tool.key() {
+                    c.env("MISTRAL_API_KEY", k);
+                }
+            }
+            Kind::Claude(model) => {
+                // one tool, which reads, and nobody there to allow anything more
+                c.args(["-p", "--model", model, "--effort", "low", "--tools", "Read", "--restricted", "--safe-mode", "--strict-mcp-config", "--setting-sources", ""])
+                    .args(["--disable-slash-commands", "--no-session-persistence", "--permission-mode", "dontAsk", "--permission-prompts", "none", "--output-format", "text"])
+                    .arg("--system-prompt-file").arg(&rules).stdin(std::fs::File::open(&ad).map_err(broke)?)
+                    .env("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1").env("DISABLE_AUTOUPDATER", "1");
+                if let Some(k) = tool.key() {
+                    // from `claude setup-token`, or a key of the API
+                    c.env(if k.starts_with("sk-ant-oat") { "CLAUDE_CODE_OAUTH_TOKEN" } else { "ANTHROPIC_API_KEY" }, k).env("CLAUDE_CONFIG_DIR", self.dir.join("home"));
+                }
+            }
         }
         let mut child = c.spawn().map_err(broke)?;
         let read = |from: Option<Box<dyn Read + Send>>| std::thread::spawn(move || {
@@ -251,7 +342,7 @@ impl Eye {
             String::from_utf8_lossy(&b).to_string()
         });
         let (out, err) = (read(child.stdout.take().map(|x| Box::new(x) as _)), read(child.stderr.take().map(|x| Box::new(x) as _)));
-        let until = Instant::now() + Duration::from_secs(KILL);
+        let until = Instant::now() + Duration::from_secs(LIMIT);
         let done = loop {
             match child.try_wait() {
                 Ok(Some(s)) => break s.success(),
@@ -264,25 +355,27 @@ impl Eye {
             }
         };
         let (out, err) = (out.join().unwrap_or_default(), err.join().unwrap_or_default());
-        if let Some(l) = understand(&out).filter(|_| done) {
-            return Ok(l);
+        match understand(&out) {
+            Some(l) if done => Ok(Look { by: who.into(), ..l }),
+            _ if done => Err(Trouble::Bad("not the form we asked for".into())),
+            // Claude Code complains where the answer would be
+            _ => Err(complaint(&format!("{out}\n{err}"))),
         }
-        Err(complaint(&err))
     }
 }
 
-/// What Vibe says when it did not work, for the owner. Never with the key in it: only our own sentences get out.
+/// What a program says when it did not work, for the owner. Never with the key in it: only our own sentences get out.
 fn complaint(said: &str) -> Trouble {
     let s = said.to_lowercase();
     let any = |all: &[&str]| all.iter().any(|x| s.contains(x));
-    if any(&["402", "budget", "payment required", "usage limit"]) {
-        Trouble::Later(3600, "Das Vibe-Guthaben ist aufgebraucht.".into())
-    } else if any(&["401", "403", "api key", "unauthorized"]) {
-        Trouble::Later(3600, "Vibe lehnt den Schlüssel ab.".into())
-    } else if any(&["429", "rate limit"]) {
-        Trouble::Later(120, "Vibe bremst gerade.".into())
+    if any(&["402", "budget", "payment required", "usage limit", "session limit", "weekly limit", "credit balance"]) {
+        Trouble::Later(3600, "Das Guthaben oder Limit der KI ist aufgebraucht.".into())
+    } else if any(&["401", "403", "api key", "unauthorized", "not logged in", "/login", "oauth"]) {
+        Trouble::Later(3600, "Die KI lehnt den Schlüssel ab.".into())
+    } else if any(&["429", "rate limit", "overloaded", "529"]) {
+        Trouble::Later(120, "Die KI bremst gerade.".into())
     } else if any(&["connect", "network", "timed out", "503", "502", "500"]) {
-        Trouble::Later(60, "Vibe ist gerade nicht erreichbar.".into())
+        Trouble::Later(60, "Die KI ist gerade nicht erreichbar.".into())
     } else {
         Trouble::Bad(s.lines().rfind(|l| !l.trim().is_empty()).unwrap_or("no answer").chars().take(160).collect())
     }
@@ -332,7 +425,7 @@ fn understand(answer: &str) -> Option<Look> {
         }
         if s.chars().count() <= max { s } else { format!("{}…", s.chars().take(max - 1).collect::<String>().trim_end()) }
     };
-    let mut l = Look { mark: 0, verdict: one_of("verdict", &VERDICTS)?, problem: one_of("problem", &PROBLEMS)?, sure: v["sure"].as_bool()?, line: words("line", 220), ask: words("ask", 140) };
+    let mut l = Look { mark: 0, verdict: one_of("verdict", &VERDICTS)?, problem: one_of("problem", &PROBLEMS)?, sure: v["sure"].as_bool()?, line: words("line", 220), ask: words("ask", 140), by: String::new() };
     // a no without a reason is none
     if l.line.is_empty() || l.verdict == "no" && l.problem == "none" {
         l.sure = false;
@@ -360,10 +453,10 @@ fn about(w: &Watch, a: &Ad) -> String {
 
 /// First what waits to be told, then what already is on the list.
 fn next(s: &State, eye: &Eye) -> Option<(u32, u64)> {
-    let (t, now) = (eye.today(), when::now());
-    if now < t.pause || t.looks >= eye.per_day {
+    if !eye.open(&s.settings.ai) {
         return None;
     }
+    let (t, now) = (eye.today(&s.settings.ai), when::now());
     // the last third of the day's looks is kept for news
     let spare = t.looks < eye.per_day - eye.per_day / 3;
     s.ads.values()
@@ -392,7 +485,7 @@ fn keep(s: &mut State, key: (u32, u64), look: Look) {
 pub fn run(app: &App) {
     let Some(eye) = &app.eye else { return };
     loop {
-        let (key, mark, about, photos) = {
+        let (who, key, mark, about, photos) = {
             let s = app.lock();
             let Some(key) = next(&s, eye) else {
                 drop(app.wake.wait_timeout(s, Duration::from_secs(60)));
@@ -401,11 +494,13 @@ pub fn run(app: &App) {
             let (Some(a), Some(w)) = (s.ads.get(&key), s.watch(key.0)) else { continue };
             // read before we kept the pictures: there still is the small one, which exists in large as well
             let photos = if a.photos.is_empty() { a.image.iter().map(|i| i.replace("$_2.", "$_59.")).collect() } else { a.photos.clone() };
-            (key, mark(w, a), about(w, a), photos)
+            (s.settings.ai.clone(), key, mark(w, a), about(w, a), photos)
         };
-        let r = eye.look(&about, &photos);
+        let r = eye.look(&who, &about, &photos);
         let mut s = app.lock();
-        let mut t = eye.today();
+        // chosen anew in the meantime: what went wrong was somebody else's trouble
+        let same = s.settings.ai == who;
+        let mut t = eye.today(&s.settings.ai);
         match r {
             Ok(mut look) => {
                 (t.looks, t.pauses, t.line) = (t.looks + 1, 0, None);
@@ -413,6 +508,7 @@ pub fn run(app: &App) {
                 look.mark = mark;
                 keep(&mut s, key, look);
             }
+            Err(_) if !same => {}
             Err(Trouble::Later(wait, line)) => {
                 eprintln!("no second look: {line}");
                 t.pause = when::now() + (wait << t.pauses.min(5)).min(3600);
@@ -529,7 +625,8 @@ mod tests {
         std::fs::write(dir.join(file), text).unwrap();
         #[cfg(unix)]
         std::fs::set_permissions(dir.join(file), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
-        Eye::new(dir.join(file), None, 3, dir.join("eye")).unwrap()
+        let tool = Tool { program: dir.join(file), key: None };
+        Eye::new(Some(tool.clone()), Some(tool), 3, dir.join("eye")).unwrap()
     }
 
     #[test]
@@ -548,7 +645,8 @@ mod tests {
         let s = app.lock();
         assert!(!s.ads[&(w, 1)].fits && !s.ads[&(w, 1)].tell);
         let eye = app.eye.as_ref().unwrap();
-        assert_eq!(eye.view()["today"], 1);
+        assert_eq!(eye.view("mistral")["today"], 1);
+        assert_eq!(s.ads[&(w, 1)].ai.as_ref().unwrap().by, "mistral");
         let asked = std::fs::read_to_string(eye.dir.join("ad.txt")).unwrap();
         assert!(asked.contains("Samsung Fernseher 55 Zoll") && asked.ends_with("keine Fotos anzusehen."), "{asked}");
         let args = std::fs::read_to_string(eye.dir.with_file_name("args")).unwrap();
@@ -564,52 +662,67 @@ mod tests {
     fn knows_when_to_stop() {
         let said = |name: &str, out: &str, err: &str, code: u8| {
             let e = vibe(name, out, err, code);
-            let r = e.look("Titel", &[]);
+            let r = e.look("haiku", "Titel", &[]);
             std::fs::remove_dir_all(e.dir.parent().unwrap()).unwrap();
             r
         };
         assert!(said("fine", PART, "a warning", 0).unwrap().sure);
         assert!(matches!(said("half", PART, "Stopped: turn_limit", 3), Err(Trouble::Bad(_))));
-        assert_eq!(said("money", "", "Error: 402 API budget exhausted for key abc", 1), Err(Trouble::Later(3600, "Das Vibe-Guthaben ist aufgebraucht.".into())));
+        assert_eq!(said("money", "", "Error: 402 API budget exhausted for key abc", 1), Err(Trouble::Later(3600, "Das Guthaben oder Limit der KI ist aufgebraucht.".into())));
         assert!(matches!(said("key", "", "Error: Invalid API key", 1), Err(Trouble::Later(3600, _))));
         assert!(matches!(said("chat", "Gern!", "", 0), Err(Trouble::Bad(_))));
-        let gone = Eye { vibe: "no-such-vibe".into(), ..vibe("gone", "", "", 0) };
-        assert!(matches!(gone.look("Titel", &[]), Err(Trouble::Later(600, _))));
+        let gone = Eye { vibe: Some(Tool { program: "no-such-vibe".into(), key: None }), ..vibe("gone", "", "", 0) };
+        assert!(matches!(gone.look("mistral", "Titel", &[]), Err(Trouble::Later(600, _))));
         assert!(gone.photo("https://example.com/x.jpg", &gone.dir.join("1")).is_none());
         let eye = gone;
 
         // the phone waits a moment, but never for a model that is not there
         let (mut s, w, dir) = state("wait");
-        let held = |s: &State| eye.awaited(s.watch(w).unwrap(), &s.ads[&(w, 1)]);
+        let held = |s: &State| eye.awaited(&s.settings.ai, s.watch(w).unwrap(), &s.ads[&(w, 1)]);
         assert!(held(&s) && next(&s, &eye) == Some((w, 1)));
         s.ads.get_mut(&(w, 1)).unwrap().tell_since -= PATIENCE;
         assert!(!held(&s) && next(&s, &eye) == Some((w, 1)));
         s.ads.get_mut(&(w, 1)).unwrap().tell_since += PATIENCE;
-        eye.today().pause = when::now() + 60;
+        eye.today("mistral").pause = when::now() + 60;
         assert!(!held(&s) && next(&s, &eye).is_none());
-        eye.today().pause = 0;
-        eye.today().tries.insert((w, 1, mark(s.watch(w).unwrap(), &s.ads[&(w, 1)])), TRIES);
+        eye.today("mistral").pause = 0;
+        eye.today("mistral").tries.insert((w, 1, mark(s.watch(w).unwrap(), &s.ads[&(w, 1)])), TRIES);
         assert!(!held(&s) && next(&s, &eye).is_none());
-        eye.today().tries.clear();
-        eye.today().looks = 3;
+        eye.today("mistral").tries.clear();
+        // another one is asked at once; without its key nobody is, and nobody waits
+        eye.today("mistral").pause = when::now() + 60;
+        s.settings.ai = "sonnet".into();
+        assert!(held(&s) && next(&s, &eye) == Some((w, 1)));
+        let key = dir.join("claude.key");
+        let eye = Eye { claude: Some(Tool { program: "claude".into(), key: Some(key.clone()) }), ..eye };
+        let held = |s: &State| eye.awaited(&s.settings.ai, s.watch(w).unwrap(), &s.ads[&(w, 1)]);
+        assert!(!held(&s) && next(&s, &eye).is_none());
+        assert_eq!((eye.view("sonnet")["line"].as_str(), eye.view("sonnet")["eyes"][0]["ready"].as_bool()), (Some("Claude Sonnet 5.6: Schlüssel fehlt."), Some(true)));
+        std::fs::write(key, "sk-ant-oat01-x\n").unwrap();
+        assert!(held(&s) && next(&s, &eye) == Some((w, 1)));
+        s.settings.ai = OFF.into();
+        assert!(!held(&s) && next(&s, &eye).is_none() && known(OFF) && !known("gpt"));
+        s.settings.ai = choice();
+        eye.today("mistral").looks = 3;
         assert!(!held(&s) && next(&s, &eye).is_none());
         std::fs::remove_dir_all(dir).unwrap();
     }
 
-    /// Real looks at real ads: `MAGPIE_LOOK=<ads as JSON lines> MAGPIE_VIBE=vibe cargo test --release real_looks -- --ignored --nocapture`
+    /// Real looks at real ads: `MAGPIE_LOOK=<ads as JSON lines> MAGPIE_WHO=haiku MAGPIE_CLAUDE=claude cargo test --release real_looks -- --ignored --nocapture`
     #[test]
     #[ignore]
     fn real_looks() {
         let ads: Vec<Ad> = std::fs::read_to_string(std::env::var("MAGPIE_LOOK").unwrap()).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect();
         let w = Watch { query: std::env::var("MAGPIE_QUERY").unwrap_or("fernseher".into()), ..Watch::default() };
+        let who = std::env::var("MAGPIE_WHO").unwrap_or(choice());
         std::thread::scope(|s| {
             for (n, some) in ads.chunks(ads.len().div_ceil(3)).enumerate() {
-                let w = &w;
+                let (w, who) = (&w, &who);
                 s.spawn(move || {
-                    let eye = Eye::new(std::env::var_os("MAGPIE_VIBE").unwrap().into(), None, 99, std::env::temp_dir().join(format!("magpie-look-{n}"))).unwrap();
+                    let eye = Eye::new(Tool::from_env("VIBE"), Tool::from_env("CLAUDE"), 99, std::env::temp_dir().join(format!("magpie-look-{who}-{n}"))).unwrap();
                     for a in some {
                         let t = Instant::now();
-                        let r = eye.look(&about(w, a), &a.photos);
+                        let r = eye.look(who, &about(w, a), &a.photos);
                         println!("{} | {:?} € | {:.0} s\n   {r:?}", a.title, a.price, t.elapsed().as_secs_f32());
                     }
                 });

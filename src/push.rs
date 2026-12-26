@@ -87,7 +87,7 @@ pub fn run(app: &App) {
                 s.put(a);
             }
             // a moment for the second look, so that nobody runs for a remote control
-            let held = |a: &Ad| app.eye.as_ref().zip(s.watch(a.watch)).is_some_and(|(e, w)| s.seen(a).is_none() && e.awaited(w, a));
+            let held = |a: &Ad| app.eye.as_ref().zip(s.watch(a.watch)).is_some_and(|(e, w)| s.seen(a).is_none() && e.awaited(&s.settings.ai, w, a));
             let holding = s.ads.values().any(|a| a.tell && held(a));
             let best = s.ads.values().filter(|a| a.tell && !held(a)).max_by(|a, b| a.score.total_cmp(&b.score));
             match best {

@@ -589,9 +589,17 @@ async function loadAccount() {
 }
 function renderAi() {
   const a = S.data?.ai;
-  $('#ai-state').textContent = !a?.able ? 'Aus. Mistral Vibe kann Text und Fotos jedes Deals prüfen, bevor er gemeldet wird. Wie das geht, steht im README.'
-    : a.line ? `${a.line} Deals kommen solange ohne KI-Check.`
-      : `An, mit ${a.model}. Heute ${a.today} von höchstens ${a.per_day} Anzeigen geprüft.`;
+  for (const r of settings.elements.ai) {
+    const eye = a?.eyes?.find(e => e.id === r.value);
+    r.disabled = r.value !== 'off' && !eye?.ready;
+    const note = r.closest('label').querySelector('small');
+    note.dataset.text ??= note.textContent;
+    note.textContent = eye?.missing ?? (a?.able || r.value === 'off' ? note.dataset.text : 'nicht installiert');
+  }
+  $('#ai-state').textContent = !a?.able ? 'Wie du den KI-Check einrichtest, steht im README.'
+    : a.who === 'off' ? 'Aus.'
+      : a.line ? `${a.line} Deals kommen solange ohne KI-Check.`
+        : `Heute ${a.today} von höchstens ${a.per_day} Anzeigen geprüft.`;
 }
 function renderAccount() {
   renderAi();
@@ -958,6 +966,7 @@ function fillSettings() {
   const c = S.data.settings;
   const f = settings.elements;
   for (const k of ['plz', 'radius_km', 'name', 'pickup']) f[k].value = c[k] ?? '';
+  f.ai.value = S.data.ai?.able ? c.ai : 'off';
   f.push.checked = c.push;
   f.quiet.checked = !!c.quiet;
   f.from.value = c.quiet?.from ?? 23;
@@ -977,10 +986,12 @@ settings.addEventListener('submit', async e => {
   try {
     await api('/api/settings', 'PUT', {
       plz, radius_km: num(f.radius_km.value), name: f.name.value.trim(), pickup: f.pickup.value.trim(), push: f.push.checked,
+      ...(S.data.ai?.able && f.ai.value && { ai: f.ai.value }),
       quiet: f.quiet.checked ? { from: num(f.from.value) ?? 23, to: num(f.to.value) ?? 7 } : null,
     });
     S.data = await api('/api/state');
     $('#settings-err').textContent = '';
+    renderAi();
     toast('Gespeichert');
   } catch (err) {
     $('#settings-err').textContent = err.message;

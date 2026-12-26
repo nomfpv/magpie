@@ -13,6 +13,7 @@ pub struct State {
     pub rev: i64,
     pub status: Status,
     pub settings: Settings,
+    pub ai: Ai,
     pub watches: Vec<Watch>,
 }
 
@@ -36,6 +37,25 @@ pub struct Settings {
     pub pickup: String,
     pub push: bool,
     pub quiet: Option<Quiet>,
+    pub ai: String,
+}
+
+/// Who can take a second look at the ads, and who does.
+#[derive(Deserialize, Default, Clone, Debug)]
+#[serde(default)]
+pub struct Ai {
+    pub able: bool,
+    pub eyes: Vec<Eye>,
+    pub line: Option<String>,
+}
+
+#[derive(Deserialize, Default, Clone, Debug)]
+#[serde(default)]
+pub struct Eye {
+    pub id: String,
+    pub name: String,
+    pub ready: bool,
+    pub missing: Option<String>,
 }
 
 #[derive(Deserialize, Default, Clone, Copy, Debug)]

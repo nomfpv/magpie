@@ -33,7 +33,9 @@ Opens a page on MAGPIE_LISTEN (default 127.0.0.1:3131).
   MAGPIE_HAND_PORT        port of its login window (default 3133)
   MAGPIE_VIBE             Mistral's program vibe, for a second look at every deal
   MAGPIE_VIBE_KEY_FILE    file with the key for it
-  MAGPIE_VIBE_PER_DAY     looks per day at most (default 200)";
+  MAGPIE_CLAUDE           Claude Code, for the same
+  MAGPIE_CLAUDE_KEY_FILE  file with a token from `claude setup-token` or an API key
+  MAGPIE_AI_PER_DAY       looks per day at most (default 200)";
 
 fn start() -> Result<(), String> {
     let env = |k: &str, or: &str| std::env::var(k).unwrap_or_else(|_| or.into());

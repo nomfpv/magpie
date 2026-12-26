@@ -29,11 +29,13 @@ pub struct Settings {
     pub quiet: Option<Quiet>,
     pub push: bool,
     pub pickup: String,
+    /// Who takes the second look, see `eye`.
+    pub ai: String,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { plz: String::new(), radius_km: Some(50), name: String::new(), quiet: None, push: true, pickup: "heute oder morgen".into() }
+        Settings { plz: String::new(), radius_km: Some(50), name: String::new(), quiet: None, push: true, pickup: "heute oder morgen".into(), ai: eye::choice() }
     }
 }
 
@@ -612,7 +614,7 @@ impl State {
             "risk_level": if a.risk >= risk::HIGH { "high" } else if a.risk >= risk::WATCH { "watch" } else { "low" },
             "reasons": reasons, "seller": a.seller, "status": a.status, "sent": a.sent, "said": a.said, "gone": a.gone, "out": a.out, "alerted": a.alerted, "news": a.alerted || a.tell, "offers": offers, "similar": similar,
         });
-        v["ai"] = self.seen(a).map(|l| json!({"verdict": l.verdict, "problem": l.problem, "line": l.line, "ask": l.ask})).into();
+        v["ai"] = self.seen(a).map(|l| json!({"verdict": l.verdict, "problem": l.problem, "line": l.line, "ask": l.ask, "by": l.by})).into();
         v
     }
 

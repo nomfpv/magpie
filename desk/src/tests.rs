@@ -74,7 +74,8 @@ fn serve() -> (String, Arc<Mutex<Server>>) {
 impl Server {
     fn get(&self, path: &str) -> Value {
         match path {
-            "/api/state" => json!({"now": 2_000, "rev": self.rev, "status": {"state": "ok", "line": "Alles läuft."}, "settings": {"plz": "10115"},
+            "/api/state" => json!({"now": 2_000, "rev": self.rev, "status": {"state": "ok", "line": "Alles läuft."}, "settings": {"plz": "10115", "ai": "mistral"},
+                "ai": {"able": true, "who": "mistral", "eyes": [{"id": "mistral", "name": "Mistral 5 Flash", "ready": true, "missing": null}, {"id": "sonnet", "name": "Claude Sonnet 5.6", "ready": false, "missing": "Schlüssel fehlt"}], "line": null},
                 "watches": [{"id": 1, "name": "Fernseher", "query": "fernseher", "active": true, "hits": 3}]}),
             "/api/account" => json!({"able": true, "login": true, "window": false}),
             p if p.starts_with("/api/deals?") => json!({ "deals": self.deals }),
@@ -192,6 +193,19 @@ fn letters_in_a_field_are_only_text(cx: &mut TestAppContext) {
     d.settle(cx);
     d.press("j", cx);
     assert_eq!(d.selected(cx), Some(2));
+}
+
+#[gpui_kit::test]
+fn who_looks_is_chosen_with_one_press(cx: &mut TestAppContext) {
+    let d = start(cx);
+    let (main, store) = (d.main.clone(), d.store.clone());
+    cx.update_window(d.window, |_, window, cx| main.update(cx, |m, cx| m.open_settings(window, cx))).unwrap();
+    d.settle(cx);
+    assert_eq!(store.read_with(cx, |s, _| s.state.as_ref().map(|s| (s.settings.ai.clone(), s.ai.eyes.len()))), Some(("mistral".into(), 2)));
+    let form = cx.update_window(d.window, |_, window, cx| cx.new(|cx| crate::form::Settings::new(store, window, cx))).unwrap();
+    cx.update(|cx| form.update(cx, |s, cx| s.look_with("haiku", cx)));
+    d.settle(cx);
+    assert_eq!(d.asked(), [("PUT".to_string(), "/api/settings".to_string(), json!({"ai": "haiku"}))]);
 }
 
 #[gpui_kit::test]

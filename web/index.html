@@ -91,8 +91,12 @@
             <button type="button" class="btn" data-act="logout" hidden><span>Abmelden</span></button>
           </div>
         </fieldset>
-        <fieldset id="ai">
-          <legend>KI-Check</legend>
+        <fieldset class="levels">
+          <legend>Wer prüft Text und Fotos?</legend>
+          <label><input type="radio" name="ai" value="mistral"><b>Mistral 5 Flash</b><small>Über Vibe.</small></label>
+          <label><input type="radio" name="ai" value="haiku"><b>Haiku 5.5</b><small>Über Claude Code, sparsam.</small></label>
+          <label><input type="radio" name="ai" value="sonnet"><b>Sonnet 5.6</b><small>Über Claude Code, gründlicher.</small></label>
+          <label><input type="radio" name="ai" value="off"><b>Niemand</b><small>Nur der Preisvergleich.</small></label>
           <p class="note" id="ai-state" aria-live="polite"></p>
         </fieldset>
         <fieldset>

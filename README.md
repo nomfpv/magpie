@@ -60,7 +60,7 @@
 - Reads the text and sees the photos of each deal before you are told: a projector screen is no TV, and that line on the panel is a crack
 - Says in a sentence what the thing is and whether it is worth it, and what to ask the seller
 - Only what is certain takes an ad off the list, and then it is found under *Aussortiert*
-- Done by Mistral's Vibe, which runs for a few seconds per deal and is gone again (see [below](#a-second-look))
+- You pick who looks: Mistral 5 Flash, Haiku 5.5, Sonnet 5.6 or nobody. It runs for a few seconds per deal and is gone again (see [below](#a-second-look))
 
 </details>
 
@@ -111,7 +111,7 @@
 | **the site** | reads public pages only, at least 3.5 seconds apart, says who it is, and waits when the site asks it to |
 | **your account** | not needed for searching. for sending you log in yourself, magpie never sees the password |
 | **your messages** | none goes out without your press. one ad at a time, eight an hour at most |
-| **your data** | stays in one folder on your machine. only if you set up a second look, Mistral gets the ads, without anything about you or the seller's name |
+| **your data** | stays in one folder on your machine. only if you set up a second look, Mistral or Anthropic gets the ads, without anything about you or the seller's name |
 
 Kleinanzeigen does not allow automated access in its terms, so using magpie is your own decision. Sending from a program can cost
 you the account.
@@ -149,9 +149,9 @@ There is no login. Keep it on your own network and off the internet.
 | `MAGPIE_PUSH_URL` | where deals are sent to |
 | `MAGPIE_PUSH_TOKEN_FILE` | file with the token for it |
 | `MAGPIE_PUSH_CERT` | file with its certificate, if it signed that itself |
-| `MAGPIE_VIBE` | Mistral's program `vibe`, for the second look |
-| `MAGPIE_VIBE_KEY_FILE` | file with the key for it |
-| `MAGPIE_VIBE_PER_DAY` | looks per day at most, `200` |
+| `MAGPIE_VIBE`, `MAGPIE_CLAUDE` | the programs `vibe` and `claude`, for the second look |
+| `MAGPIE_VIBE_KEY_FILE`, `MAGPIE_CLAUDE_KEY_FILE` | files with their keys |
+| `MAGPIE_AI_PER_DAY` | looks per day at most, `200` |
 | `MAGPIE_HAND_URL` | the sender next door |
 | `MAGPIE_HAND_TOKEN_FILE` | file with the token for it |
 | `MAGPIE_HAND_PORT` | port of its login window, `3133` |
@@ -181,16 +181,21 @@ What brings it to your phone from there is up to you.
 
 ### A second look
 
-Prices alone do not tell what a thing is. With a key for [Mistral Vibe](https://docs.mistral.ai/vibe/code/cli/work-with-cli), each deal is
-read and looked at before you are told:
+Prices alone do not tell what a thing is. Let a model read the text and see the photos of each deal before you are told:
 
 ```
-docker build --target vibe -t magpie .
-docker run … -e MAGPIE_VIBE_KEY_FILE=/data/vibe.key magpie
+docker build --target eye -t magpie .
 ```
 
-Vibe may only look at the photos: no shell, no writing, nothing outside its folder. A look takes about ten seconds and well under a cent.
-Without an answer the deal comes without it.
+Then put a key into the data folder, one or both, and pick who looks in *Einstellungen*:
+
+| | |
+|---|---|
+| `vibe.key` | a key for [Mistral Vibe](https://docs.mistral.ai/vibe/code/cli/work-with-cli) |
+| `claude.key` | what `claude setup-token` prints, or a key for the API |
+
+They may only look at the photos: no shell, no writing, nothing outside their folder. A look takes about ten seconds. Without an answer
+the deal comes without it.
 
 ### Sending with one press
 

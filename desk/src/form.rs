@@ -415,6 +415,14 @@ impl Settings {
         }
     }
 
+    /// Holds at once, without the button: there is nothing to get wrong.
+    pub fn look_with(&mut self, who: &str, cx: &mut Context<Self>) {
+        self.ask("PUT", "/api/settings", json!({ "ai": who }), 20, cx, |s, answer, cx| {
+            s.line = answer.err().map(|e| (e, false));
+            s.store.update(cx, |s, cx| s.ask(cx));
+        });
+    }
+
     fn save(&mut self, cx: &mut Context<Self>) {
         let text = |i: &Entity<InputState>| i.read(cx).value().trim().to_string();
         let plz = text(&self.plz);
@@ -481,6 +489,8 @@ impl Render for Settings {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let s = self.store.read(cx);
         let (popups, account, away) = (s.config.popups, s.account.clone().unwrap_or_default(), s.away.clone());
+        let ai = self.store.read(cx).state.as_ref().map(|s| s.ai.clone());
+        let who = self.store.read(cx).state.as_ref().map(|s| s.settings.ai.clone()).unwrap_or_default();
         let mut parts = vec![
             group("Dieser PC")
                 .child(
@@ -541,6 +551,21 @@ impl Render for Settings {
                             })))
                             .when_some(self.line.clone(), |b, (text, good)| b.child(div().flex_1().min_w_0().text_color(c(if good { SOFT } else { RED })).child(text))),
                     )
+                    .into_any_element(),
+            );
+        }
+        if let Some(ai) = ai.filter(|a| a.able) {
+            let eyes = ai.eyes.iter().map(|e| (e.id.clone(), e.name.clone(), e.ready)).chain([("off".into(), "Niemand".into(), true)]);
+            let missing: Vec<String> = ai.eyes.iter().filter_map(|e| Some(format!("{}: {}", e.name, e.missing.as_ref()?))).collect();
+            let line = ai.line.clone().unwrap_or_else(|| missing.join(" · "));
+            parts.push(
+                group("Wer prüft Text und Fotos?")
+                    .child(choices().w_full().children(eyes.map(|(id, name, ready)| {
+                        choice(SharedString::from(format!("ai-{id}")), who == id).flex_1().h(px(31.)).child(name).map(|b| {
+                            if ready { b.on_click(cx.listener(move |s, _, _, cx| s.look_with(&id, cx))) } else { b.opacity(0.45).cursor_default() }
+                        })
+                    })))
+                    .when(!line.is_empty(), |b| b.child(small(line)))
                     .into_any_element(),
             );
         }

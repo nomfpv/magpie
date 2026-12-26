@@ -1,66 +1,186 @@
-<p align="center">
-  <img src="web/icon.svg" alt="magpie icon" width="84">
-</p>
+<picture>
+  <source media="(prefers-reduced-motion: reduce)" srcset="docs/readme/hero-still.webp">
+  <img src="docs/readme/hero.webp" alt="magpie, a deal finder for Kleinanzeigen" width="100%">
+</picture>
 
-<h1 align="center">magpie</h1>
+<h3 align="center">Say what you want. It watches the new ads, knows what they are worth, and calls when one is a bargain.</h3>
 
-<p align="center">
-  <strong>Watches Kleinanzeigen for you and only calls when something shiny turns up.</strong>
-</p>
+<picture>
+  <source media="(prefers-reduced-motion: reduce)" srcset="docs/readme/tour-still.webp">
+  <img src="docs/readme/tour.webp" alt="the list of deals, a new search and a message ready to send, all with made-up ads" width="100%">
+</picture>
 
-<p align="center">
-  Rust &nbsp;&middot;&nbsp; one small binary &nbsp;&middot;&nbsp; runs on your own server
-</p>
+<p align="center"><sub>one small Rust program on your own server · the interface is in German, like the site · the ads shown are made up</sub></p>
 
-<p align="center">
-  <img src="docs/magpie.png" alt="magpie with made-up ads: searches, deals and a ready message" width="100%">
-</p>
+<img src="docs/readme/features.webp" alt="worth, scams, rules, misses little and offers" width="100%">
 
----
+<details>
+<summary><b>everything magpie can do</b></summary>
+<br>
 
-- **Say what you want** – a few words are enough. Price, radius, must-have and forbidden words if you like.
-- **Knows what things are worth** – it learns from the ads what size, storage, age or a "Pro" are worth, then compares with the closest ones. A rare model is looked up on its own. Damage in the small print counts too.
-- **Misses little** – other words for the same thing, typing errors, prices lowered later, and what came in while it was offline.
-- **Smells scams** – new accounts, prepayment, prices that cannot be true. Suspicious ads are marked, not hidden.
-- **Writes the message** – *Sofort*, *Fair* or *Dreist*. Copy it, or send it with one press from your own account.
-- **Tells your phone** – with quiet hours, and never more than 15 times an hour.
+<details>
+<summary><b>Searching</b></summary>
 
-The interface is in German, like the site.
+- A few words are enough; the usual price and some examples show up while you type
+- If you like: price, radius, shipping, words that must or must not be there, a category, broken things too, no shops
+- As many searches as you want, each with its own idea of what is worth a call: *Alles Passende*, *Gute* or *Nur krasse*
+- Looks under other names as well ("PS5" is a PlayStation 5, a "Couch" is a sofa), and through the whole category
+- Forgives typing errors, because nobody else finds the "Fehrnseher"
+- Things on the wrong shelf still count, cars with "5" and "PS" in the title do not
+- Goes back over everything that came in while it was switched off, and looks again at ads whose price may drop
 
-## Run
+</details>
 
-```sh
+<details>
+<summary><b>Knowing the price</b></summary>
+
+- Learns from the ads of a search what size, storage, age, "Pro" or "new" are worth
+- Then compares with the closest ones and shows them, with how sure it is
+- Asks on its own what a rare model usually costs
+- Reads the small print: a weak battery lowers the price, a broken screen rules the ad out
+- Tells the thing from its parts: a dock is no laptop, a controller no console
+
+</details>
+
+<details>
+<summary><b>Smelling scams</b></summary>
+
+- New accounts, prepayment, contact outside the site, prices that cannot be true
+- Says what speaks for an ad and what against it
+- Marks suspicious ads and leaves them in the list, so a real bargain is never lost to a guess
+
+</details>
+
+<details>
+<summary><b>Writing the message</b></summary>
+
+- Three offers for each ad: *Sofort* takes it at once, *Fair* asks for a bit less, *Dreist* for a lot less
+- Copy the text and open the ad, or send it from your own account with one press (see [below](#sending-with-one-press))
+- Five seconds to change your mind, and it remembers whom you wrote to
+
+</details>
+
+<details>
+<summary><b>Telling you</b></summary>
+
+- Sends each deal as JSON to an address of yours, which passes it on to your phone (see [below](#deals-on-your-phone))
+- Quiet hours, and never more than 15 an hour
+- The page works on a phone, too, and can be put on the home screen
+
+</details>
+
+</details>
+
+## Hands on the keyboard
+
+<img src="docs/readme/keys.webp" alt="the shortcuts, also listed as text below" width="100%">
+
+<details>
+<summary><b>the shortcuts as text</b></summary>
+<br>
+
+| | |
+|---|---|
+| New search | <kbd>N</kbd> |
+| Filter the list | <kbd>/</kbd> |
+| Next / previous deal | <kbd>J</kbd> / <kbd>K</kbd>, or the arrow keys |
+| Open the ad | <kbd>Enter</kbd> |
+| Copy the message | <kbd>C</kbd> |
+| Save / hide | <kbd>S</kbd> / <kbd>X</kbd> |
+| Close | <kbd>Esc</kbd> |
+
+</details>
+
+## Careful by design
+
+| | |
+|---|---|
+| **the site** | reads public pages only, at least 3.5 seconds apart, says who it is, and waits when the site asks it to |
+| **your account** | not needed for searching. for sending you log in yourself, magpie never sees the password |
+| **your messages** | none goes out without your press. one ad at a time, eight an hour at most |
+| **your data** | stays in one folder on your machine |
+
+Kleinanzeigen does not allow automated access in its terms, so using magpie is your own decision. Sending from a program can cost
+you the account.
+
+## Get it
+
+With Docker:
+
+```
+git clone https://github.com/nomfpv/magpie
+cd magpie
 docker build -t magpie .
-docker run -d --name magpie -p 127.0.0.1:3131:3131 -v magpie:/data magpie
+docker run -d --name magpie --restart unless-stopped -p 127.0.0.1:3131:3131 -v magpie:/data magpie
 ```
 
-or `cargo run --release`, then open `http://127.0.0.1:3131`.
+Or with a recent stable [Rust](https://rustup.rs) toolchain, on Linux or Windows:
 
-There is no login. Keep it on your own network and out of the internet.
+```
+cargo run --release
+```
 
-To send messages, build the folder `hand` as a second container on the same Docker network. It holds a browser that only runs while it is needed;
-you log in there yourself, magpie never sees your password. Put the same random token into a file for both.
+Then open `http://127.0.0.1:3131`, enter your postcode in the settings and add a search. It needs a few minutes to learn the prices.
 
-| Variable | |
-| --- | --- |
-| `MAGPIE_LISTEN` | address and port, `127.0.0.1:3131` |
-| `MAGPIE_DATA` | folder for searches and ads, `data` |
-| `MAGPIE_HOST` | more host names the page may be opened with |
-| `MAGPIE_PUSH_URL` | gets a JSON `POST` for each deal |
-| `MAGPIE_PUSH_TOKEN_FILE` | file with the token, sent as `X-Magpie` |
-| `MAGPIE_PUSH_CERT` | certificate of that server, if it signed its own |
-| `MAGPIE_HAND_URL` | the sender, `http://magpie-hand:3132` |
-| `MAGPIE_HAND_TOKEN_FILE` | file with its token, in its own folder it is `/data/hand.token` |
+There is no login. Keep it on your own network and off the internet.
+
+<details>
+<summary><b>all settings</b></summary>
+<br>
+
+| | |
+|---|---|
+| `MAGPIE_LISTEN` | address and port, `127.0.0.1:3131` (in the container `0.0.0.0:3131`) |
+| `MAGPIE_DATA` | folder for searches and ads, `./data` (in the container `/data`) |
+| `MAGPIE_HOST` | names the page may be opened under besides IP addresses, comma separated |
+| `MAGPIE_PUSH_URL` | where deals are sent to |
+| `MAGPIE_PUSH_TOKEN_FILE` | file with the token for it |
+| `MAGPIE_PUSH_CERT` | file with its certificate, if it signed that itself |
+| `MAGPIE_HAND_URL` | the sender next door |
+| `MAGPIE_HAND_TOKEN_FILE` | file with the token for it |
 | `MAGPIE_HAND_PORT` | port of its login window, `3133` |
 
-## Good to know
+</details>
 
-Kleinanzeigen does not allow automated access in its terms, so using this is your own decision. magpie reads public
-pages only, needs no account for that, says who it is, leaves at least 3.5 seconds between two pages and stops for a while when the site asks
-it to. It never sends a message without your press, one ad at a time and eight an hour at most. Sending from a program can still cost you the account.
+### Deals on your phone
 
-## Thanks
+magpie sends a `POST` to `MAGPIE_PUSH_URL` with the token in the header `X-Magpie`, and expects `{"ok": true}` back:
 
-Postcodes from [GeoNames](https://www.geonames.org) (CC BY 4.0), numbers set in [JetBrains Mono](https://github.com/JetBrains/JetBrainsMono) (OFL 1.1).
+```json
+{"verb": "do", "name": "deal", "args": {"key": "deal:123", "title": "…", "body": "…", "url": "https://…", "copy": "the message", "hot": true}}
+```
 
-MIT
+What brings it to your phone from there is up to you.
+
+### Sending with one press
+
+The folder [`hand`](hand) is a second container with a browser in it, which only runs while it is needed. Both share a token:
+
+<details>
+<summary><b>set it up</b></summary>
+<br>
+
+```
+mkdir -p data hand-data
+openssl rand -hex 32 | tee data/hand.token > hand-data/hand.token
+docker network create magpie
+docker build -t magpie-hand hand
+
+docker run -d --name magpie-hand --network magpie --shm-size 512m -p 127.0.0.1:3133:3133 -v ./hand-data:/data magpie-hand
+docker run -d --name magpie --network magpie -p 127.0.0.1:3131:3131 -v ./data:/data \
+  -e MAGPIE_HAND_URL=http://magpie-hand:3132 -e MAGPIE_HAND_TOKEN_FILE=/data/hand.token magpie
+```
+
+Then *Einstellungen → Direkt senden* opens the login window. To use it from another device, put a certificate with its key into
+`hand-data/window.pem`, so that nobody on the network can read along.
+
+`hand-data` holds your login. Treat it like a password.
+
+</details>
+
+## Contributing
+
+Bug reports and ideas are welcome in the [issues](https://github.com/nomfpv/magpie/issues). For a wrong price or a missed ad, the title
+and what you expected help most.
+
+<sub>MIT, see [LICENSE](LICENSE). Not connected to Kleinanzeigen. Postcodes from [GeoNames](https://www.geonames.org) (CC BY 4.0), numbers set in [JetBrains Mono](https://github.com/JetBrains/JetBrainsMono) (OFL 1.1).</sub>

@@ -103,7 +103,7 @@ fn next(s: &State) -> Result<Job, i64> {
     }
     let mine = || s.ads.values().filter(|a| a.fits && !a.gone && a.status != "hidden" && s.watch(a.watch).is_some_and(|w| w.active));
     let read = |a: &Ad| Ok(Job::Detail(a.watch, a.id, a.path.clone()));
-    let best = |old: bool| mine().filter(|a| a.checked.is_none() && a.score >= OK && a.old_news == old && now - a.t < 7 * 86_400).max_by(|a, b| a.score.total_cmp(&b.score));
+    let best = |old: bool| mine().filter(|a| a.checked.is_none() && a.score >= OK && a.old_news == old && now - a.t < 30 * DAY).max_by(|a, b| a.score.total_cmp(&b.score));
     // only who knows the prices can judge: a new search learns them in half a minute
     if let Some(w) = s.watches.iter().find(|w| w.active && w.learned < LEARN_PAGES) {
         return Ok(Job::Learn(w.id, w.learned + 1));
@@ -133,6 +133,11 @@ fn next(s: &State) -> Result<Job, i64> {
             .filter_map(|a| words::essence(&a.title, &a.text).filter(|e| s.asked.get(e).is_none_or(|t| now - t > 7 * DAY)).map(|e| (a, e)))
             .max_by_key(|(a, _)| a.t).map(|(a, e)| Job::Compare(a.watch, a.id, e))
     };
+    // nobody can tell what it is worth from the numbers: the page is for the second look
+    let vague = || {
+        mine().filter(|a| s.settings.ai != "off" && a.checked.is_none() && a.unsure() && now - a.t < 30 * DAY)
+            .max_by_key(|a| a.t).map(|a| Job::Detail(a.watch, a.id, a.path.clone()))
+    };
     // what the seller misspelt nobody else finds
     let typo = || {
         s.watches.iter().filter(|w| w.active).flat_map(|w| words::typos(&w.query).into_iter().map(|q| (w.id, q)))
@@ -154,7 +159,7 @@ fn next(s: &State) -> Result<Job, i64> {
             .filter(|a| s.watch(a.watch).is_some_and(|w| w.active)).min_by_key(|a| a.checked).map(|a| Job::Detail(a.watch, a.id, a.path.clone()))
     };
     // in turn, so that none keeps the others waiting
-    let jobs: [&dyn Fn() -> Option<Job>; 5] = [&rare, &typo, &free_again, &sweep, &again];
+    let jobs: [&dyn Fn() -> Option<Job>; 6] = [&rare, &vague, &typo, &free_again, &sweep, &again];
     (0..jobs.len()).find_map(|i| jobs[(s.spares as usize + i) % jobs.len()]()).ok_or(wait)
 }
 
@@ -457,12 +462,8 @@ fn decide_all(s: &mut State, w: u32, fresh: Vec<u64>) {
 }
 
 /// Is this worth a buzz on the phone?
-fn decide(s: &mut State, mut a: Ad) {
-    let good = match s.watch(a.watch).map_or("gut", |w| w.level.as_str()) {
-        "krass" => a.grade() == "krass",
-        "alles" => a.fits,
-        _ => matches!(a.grade(), "krass" | "gut"),
-    };
+pub fn decide(s: &mut State, mut a: Ad) {
+    let good = s.watch(a.watch).is_some_and(|w| a.good_for(w));
     // what was there before the search is no news, unless it just got cheaper
     let now = when::now();
     let (age, lately) = (now - a.t, |t: Option<i64>| t.is_some_and(|t| now - t < DAY));
@@ -550,6 +551,8 @@ mod tests {
         s.take(w, vec![found(2, "LG Fernseher OLED55G45LW 55 Zoll", 700, 60)], false);
         assert_eq!(job(&s), "compare 2 lg oled55g45lw");
         s.asked.insert("lg oled55g45lw".into(), now);
+        assert_eq!(job(&s), "read 2");
+        s.settings.ai = "off".into();
         assert_eq!(job(&s), "wait long");
         s.spare = now;
 

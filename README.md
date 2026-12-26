@@ -59,6 +59,8 @@
 
 - Reads the text and sees the photos of each deal before you are told: a projector screen is no TV, and that line on the panel is a crack
 - Says in a sentence what the thing is and whether it is worth it, and what to ask the seller
+- Gives 0 to 10 points for how strong the offer is for you. An old set for 15 € is cheap, but no bargain
+- Where there is hardly anything to compare with, its word counts for more than the numbers
 - Knows what matters to you, if you write it down: "no burn-in", "low step, for someone of 1.80 m"
 - Only what is certain takes an ad off the list, and then it is found under *Aussortiert*
 - Haiku and Sonnet may search the web for a model they do not know: what it is, its weak spots, what it costs used

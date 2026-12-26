@@ -18,7 +18,7 @@ pub struct Config {
 
 impl Default for Config {
     fn default() -> Self {
-        Config { server: "http://127.0.0.1:3131".into(), popups: true, best: false, width: 1320., height: 860. }
+        Config { server: "http://127.0.0.1:3131".into(), popups: true, best: true, width: 1320., height: 860. }
     }
 }
 

@@ -61,7 +61,7 @@ const S = {
   data: null, skew: 0, online: true,
   base: { v: 'all', id: null }, detail: null,
   account: null, sending: new Map(), failed: new Map(),
-  scope: 'deals', order: localStorage.getItem('order') || 'new', deals: null, loadError: null, extra: null,
+  scope: 'deals', order: localStorage.getItem('order') || 'best', deals: null, loadError: null, extra: null,
   sel: null, filter: '', fresh: new Set(), unseen: new Set(),
   offer: new Map(), texts: new Map(),
 };
@@ -209,7 +209,7 @@ async function ensureDetail() {
 const current = () => S.deals?.find(d => d.id === S.sel) || (S.extra?.id === S.sel ? S.extra : null);
 const visible = () => {
   const f = S.filter.trim().toLowerCase();
-  const all = S.order === 'best' ? [...S.deals || []].sort((a, b) => b.score - a.score) : S.deals || [];
+  const all = S.order === 'best' ? [...S.deals || []].sort((a, b) => rank(b) - rank(a)) : S.deals || [];
   if (!f) return all;
   return all.filter(d => `${d.title} ${d.text} ${d.place} ${d.plz}`.toLowerCase().includes(f));
 };
@@ -340,7 +340,33 @@ function thumb(d, cls) {
   }
   return box;
 }
-const sheen = d => d.risk_level === 'high' ? 'normal' : d.grade;
+/* cheap so far, but nobody has looked at it yet: no praise before that */
+const pending = d => { const a = S.data?.ai; return !d.ai && !d.out && !!a?.able && a.who !== 'off' && a.eyes?.some(e => e.ready); };
+const rank = d => pending(d) ? d.score / 2 : d.score;
+const sheen = d => d.risk_level === 'high' ? 'normal' : pending(d) && d.grade !== 'normal' ? 'ok' : d.grade;
+
+/* where there is little to compare with, the model knows the usual price better */
+const usual = d => d.confidence < 0.4 && d.ai?.used ? d.ai.used : d.fair;
+/* how good, at a glance: a word, a bar from 0 to 100 and what others want for it */
+const meter = d => {
+  const fill = h('i');
+  fill.style.width = `${Math.max(4, d.score)}%`;
+  return h('span', { class: 'meter', 'aria-hidden': 'true' }, fill);
+};
+function rating(d) {
+  if (d.score == null || d.price == null && !d.free || d.risk_level === 'high') return null;
+  const normal = usual(d), saved = normal == null ? null : normal - (d.price ?? 0), guessed = normal !== d.fair;
+  const word = pending(d) ? 'Noch nicht geprüft' : { krass: 'Krasser Deal', gut: 'Guter Deal', ok: 'Okayer Preis', normal: 'Kein Deal' }[d.grade];
+  const sure = d.confidence >= 0.7 ? 'Der Vergleich ist recht sicher.' : d.confidence >= 0.4 ? 'Der Vergleich ist ungefähr.' : 'Der Vergleich ist nur grob, es gibt wenig Ähnliches.';
+  const ai = d.ai;
+  return h('section', { class: 'rating', 'data-g': sheen(d) },
+    h('div', { class: 'rating-top' }, h('b', null, word), h('span', null, `${d.score} von 100`)),
+    h('div', { class: 'rating-bar' }, meter(d), h('span', { class: 'mark', style: 'left:52%' }), h('span', { class: 'mark', style: 'left:75%' })),
+    h('div', { class: 'rating-legend', 'aria-hidden': 'true' }, h('span', { style: 'left:41%' }, 'okay'), h('span', { style: 'left:63.5%' }, 'gut'), h('span', { style: 'left:87.5%' }, 'krass')),
+    saved > 0 ? h('p', null, guessed ? `${eur(saved)} billiger als sonst gebraucht (etwa ${eur(normal)}, geschätzt von der KI, weil es kaum Vergleichbares gibt).` : `${eur(saved)} billiger als ähnliche Anzeigen (üblich ${eur(normal)}). ${sure}`) : null,
+    ai ? h('p', { class: 'ai-says', 'data-v': ai.verdict }, h('b', null, ai.points != null ? `${ai.by}: ${ai.points} von 10. ` : `${ai.by}: `), ai.line,
+      ai.used && !guessed ? ` Gebraucht sonst etwa ${eur(ai.used)}.` : '') : pending(d) ? h('p', { class: 'dim' }, 'Bisher zählt nur der Preis. Die KI sieht sich die Anzeige noch an.') : null);
+}
 
 function row(d) {
   const place = [d.place || d.plz, d.km != null ? `${nf.format(d.km)} km` : null].filter(Boolean).join(', ');
@@ -356,6 +382,7 @@ function row(d) {
     h('span', { class: 'what' },
       h('span', { class: 'name' }, d.title),
       h('span', { class: 'meta' }, h('span', { class: 'place' }, place), timeEl(d.t)),
+      d.ai && !d.out ? h('span', { class: 'says' }, d.ai.line) : null,
       flags.length ? h('span', { class: 'flags' }, flags) : null),
     h('span', { class: 'cost' },
       h('span', { class: 'price' }, priceText(d)),
@@ -363,8 +390,8 @@ function row(d) {
         d.old_price != null ? h('s', { 'aria-label': `vorher ${eur(d.old_price)}` }, eur(d.old_price)) : null,
         d.vb && d.price != null ? h('span', null, 'VB') : null),
       h('span', { class: 'verdict' },
-        d.off != null && !d.free ? h('span', { class: 'off' }, offText(d.off)) : null,
-        d.grade !== 'normal' && d.risk_level !== 'high' ? h('span', { class: 'grade' }, GRADE[d.grade]) : null)));
+        !d.free && d.price != null && usual(d) > d.price ? h('span', { class: 'usual' }, `üblich ${eur(usual(d))}`) : null),
+      d.grade !== 'normal' && d.risk_level !== 'high' ? h('span', { class: 'verdict' }, meter(d), h('span', { class: 'grade' }, pending(d) ? 'ungeprüft' : GRADE[d.grade])) : null));
 }
 
 function renderList() {
@@ -388,7 +415,7 @@ function renderList() {
   const focusId = document.activeElement?.closest('.row')?.dataset.id;
   let prev = null;
   for (const d of deals) {
-    const sig = JSON.stringify([d.title, d.out, d.price, d.old_price, d.status, d.gone, d.grade, d.risk_level, d.off, d.image]);
+    const sig = JSON.stringify([d.title, d.out, d.price, d.old_price, d.status, d.gone, d.grade, d.risk_level, d.off, d.image, d.score, d.ai?.line, pending(d)]);
     let li = old.get(d.id);
     if (!li) {
       li = h('li', { 'data-key': d.id }, row(d));
@@ -737,13 +764,14 @@ function renderInspector() {
         d.vb && d.price != null ? h('span', { class: 'vb' }, 'VB') : null,
         d.old_price != null ? h('s', null, eur(d.old_price)) : null,
         d.off != null && !d.free ? h('span', { class: 'off' }, offText(d.off)) : null,
-        d.score != null ? h('span', { class: 'score', title: 'Bewertung von 0 bis 100' }, h('b', null, d.score), h('small', null, d.risk_level === 'high' ? 'Punkte' : GRADE[d.grade])) : null),
+        null),
       h('p', { class: 'meta' },
         h('span', null, [d.plz, d.place].filter(Boolean).join(' ')),
         d.km != null ? h('span', null, `${nf.format(d.km)} km`) : null,
         timeEl(d.t))),
     d.risk_level === 'high' ? h('div', { class: 'alarm', role: 'alert' }, icon('alert'), h('div', null, h('b', null, 'Betrugsverdacht'), h('p', null, 'Nichts vorab überweisen. Nur abholen und bar oder mit Käuferschutz zahlen.'))) : null,
     d.gone ? h('p', { class: 'mk-note bad' }, icon('alert'), 'Die Anzeige ist nicht mehr online.') : null,
+    rating(d),
     priceScale(d),
     messageBlock(d),
     h('div', { class: 'secondary' },

@@ -177,6 +177,20 @@ impl Ad {
         }
     }
 
+    /// Little to compare it with, and not clearly dear: numbers alone would overlook a good one.
+    pub fn unsure(&self) -> bool {
+        self.fits && self.confidence < 0.4 && self.price.is_some_and(|p| p >= 20 && (self.confidence < eye::VAGUE || self.fair.is_none_or(|f| f64::from(p) <= 1.2 * f)))
+    }
+
+    /// Is it as good as this search wants it before it calls?
+    pub fn good_for(&self, w: &Watch) -> bool {
+        match w.level.as_str() {
+            "krass" => self.grade() == "krass",
+            "alles" => self.fits,
+            _ => matches!(self.grade(), "krass" | "gut"),
+        }
+    }
+
     pub fn url(&self) -> String {
         format!("https://www.kleinanzeigen.de{}", self.path)
     }
@@ -566,6 +580,9 @@ impl State {
             if l.fraud() {
                 a.risk = a.risk.max(risk::HIGH);
             }
+            if a.fits && asked.is_some() {
+                a.score = l.weigh(a.score, a.confidence, a.risk < risk::WATCH).clamp(0.0, 100.0);
+            }
             a.reasons.insert(0, (l.verdict == "good", format!("{}{}", eye::SAYS, l.line)));
             if !l.ask.is_empty() && a.out.is_none() {
                 a.reasons.push((false, format!("Frag nach: {}", l.ask)));
@@ -616,7 +633,7 @@ impl State {
             "risk_level": if a.risk >= risk::HIGH { "high" } else if a.risk >= risk::WATCH { "watch" } else { "low" },
             "reasons": reasons, "seller": a.seller, "status": a.status, "sent": a.sent, "said": a.said, "gone": a.gone, "out": a.out, "alerted": a.alerted, "news": a.alerted || a.tell, "offers": offers, "similar": similar,
         });
-        v["ai"] = self.seen(a).map(|l| json!({"verdict": l.verdict, "problem": l.problem, "line": l.line, "ask": l.ask, "by": l.by})).into();
+        v["ai"] = self.seen(a).map(|l| json!({"verdict": l.verdict, "problem": l.problem, "line": l.line, "ask": l.ask, "by": eye::name(&l.by), "points": l.points, "used": l.used})).into();
         v
     }
 

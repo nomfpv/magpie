@@ -98,6 +98,11 @@ impl Store {
         clock() + self.skew
     }
 
+    /// Does somebody take a second look at the ads?
+    pub fn judged(&self) -> bool {
+        self.state.as_ref().is_some_and(|s| s.ai.able && !matches!(s.settings.ai.as_str(), "" | "off") && s.ai.eyes.iter().any(|e| e.ready))
+    }
+
     pub fn watch(&self, id: i64) -> Option<&Watch> {
         self.state.as_ref()?.watches.iter().find(|w| w.id == id)
     }

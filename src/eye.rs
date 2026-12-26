@@ -24,6 +24,8 @@ const PHOTO_MAX: u64 = 1_500_000;
 pub const PATIENCE: i64 = 75;
 const PER_DAY: u32 = 200;
 const TRIES: u8 = 2;
+/// Below this the usual price is a mere guess, and no ad may be passed over because of it.
+pub const VAGUE: f64 = 0.25;
 /// Seconds after which there will be no answer any more.
 const LIMIT: u64 = 75;
 /// How a sentence of the model begins, wherever it is shown.
@@ -57,10 +59,14 @@ ungetestet), wanted_or_swap (Gesuch, Tausch, Miete), scam (Betrug), outdated (zu
 sure: true nur, wenn es eindeutig in Text oder Fotos steht. Was du nur vermutest, ist nicht sicher.
 line: ein bis zwei kurze Sätze auf Deutsch, höchstens 160 Zeichen: was es ist und warum es sich lohnt oder nicht. Nenne nur, was du \
 siehst oder sicher weißt, und erfinde keine technischen Daten.
+points: 0 bis 10, wie stark das Angebot für genau diesen Käufer ist, gemessen am üblichen Gebrauchtpreis und an dem, was ihm wichtig ist. \
+10: sofort zugreifen, so etwas kommt selten. 8: klar günstig und gut. 6: guter Preis. 5: normaler Preis. 3 oder weniger: lohnt sich nicht. \
+Altes, das heute kaum noch jemand will, ist auch für 15 € kein starkes Angebot, und ein Schaden oder ein großes Risiko kostet Punkte. Sei streng.
+used: was so ein Gerät in diesem Zustand gebraucht von privat üblicherweise kostet, in ganzen Euro. 0, wenn du es nicht einschätzen kannst.
 ask: die eine Frage an den Verkäufer, die am meisten klärt, höchstens 100 Zeichen, per Du, oder leer.
 
 Sieh dir zuerst alle genannten Fotos mit deinem Lese-Werkzeug an. Antworte danach nur mit diesem JSON, ohne ein Wort davor oder danach:
-{\"verdict\":\"good|careful|no\",\"problem\":\"none|other_thing|part|broken|wanted_or_swap|scam|outdated\",\"sure\":true,\"line\":\"...\",\"ask\":\"...\"}";
+{\"verdict\":\"good|careful|no\",\"problem\":\"none|other_thing|part|broken|wanted_or_swap|scam|outdated\",\"sure\":true,\"points\":5,\"used\":0,\"line\":\"...\",\"ask\":\"...\"}";
 
 /// Claude may look things up as well. Searching only: it opens no address, so nothing in an ad can send it anywhere.
 const SEARCH: &str = "Du darfst im Netz suchen, höchstens dreimal und nur, wenn es dein Urteil besser macht: was das Modell wirklich ist \
@@ -130,6 +136,10 @@ pub fn known(who: &str) -> bool {
     who == OFF || EYES.iter().any(|e| e.0 == who)
 }
 
+pub fn name(who: &str) -> &str {
+    EYES.iter().find(|e| e.0 == who).map_or(who, |e| e.1)
+}
+
 /// What the model made of an ad.
 #[derive(Clone, Serialize, Deserialize, Default, Debug, PartialEq)]
 #[serde(default)]
@@ -141,6 +151,10 @@ pub struct Look {
     pub sure: bool,
     pub line: String,
     pub ask: String,
+    /// 0 to 10: how strong an offer it is for this buyer.
+    pub points: Option<u8>,
+    /// What such a thing usually costs second hand, as far as the model knows.
+    pub used: Option<u32>,
     /// Whose words these are.
     pub by: String,
 }
@@ -153,6 +167,19 @@ impl Look {
             "broken" => !w.defects,
             _ => false,
         }
+    }
+
+    /// The prices say how cheap it is, the model how good it is; both make the score. Where there is little to compare with
+    /// the model counts for more. Praise lifts only so far, because the seller has a hand in what the model reads.
+    pub fn weigh(&self, score: f64, confidence: f64, trusted: bool) -> f64 {
+        let Some(p) = self.points.map(f64::from) else { return score };
+        let (own, lift) = match confidence {
+            c if c >= 0.4 => (0.35, 20.0),
+            c if c >= VAGUE => (0.15, 45.0),
+            _ => (0.05, 100.0),
+        };
+        // five points are an ordinary price, whatever the numbers say
+        (own * score + (1.0 - own) * 10.0 * p).min(10.0 * p + 1.0).min(score + if trusted { lift } else { 0.0 })
     }
 
     pub fn fraud(&self) -> bool {
@@ -280,7 +307,9 @@ impl Eye {
     pub fn awaited(&self, who: &str, w: &Watch, a: &Ad) -> bool {
         let who = self.acting(who);
         let tried = self.today(who).tries.get(&(a.watch, a.id, mark(w, a))).is_some_and(|n| *n >= TRIES);
-        !tried && when::now() - a.tell_since < PATIENCE && self.open(who)
+        // what has been there for an hour is not gone in the next minutes: then it is better to know
+        let patience = if when::now() - a.t > 3600 { 3600 } else { PATIENCE };
+        !tried && when::now() - a.tell_since < patience && self.open(who)
     }
 
     pub fn view(&self, who: &str) -> Value {
@@ -443,7 +472,8 @@ fn understand(answer: &str) -> Option<Look> {
         }
         if s.chars().count() <= max { s } else { format!("{}…", s.chars().take(max - 1).collect::<String>().trim_end()) }
     };
-    let mut l = Look { mark: 0, verdict: one_of("verdict", &VERDICTS)?, problem: one_of("problem", &PROBLEMS)?, sure: v["sure"].as_bool()?, line: words("line", 220), ask: words("ask", 140), by: String::new() };
+    let mut l = Look { mark: 0, verdict: one_of("verdict", &VERDICTS)?, problem: one_of("problem", &PROBLEMS)?, sure: v["sure"].as_bool()?, line: words("line", 220), ask: words("ask", 140), by: String::new(),
+        points: v["points"].as_f64().filter(|p| (0.0..=10.0).contains(p)).map(|p| p.round() as u8), used: v["used"].as_u64().filter(|u| (1..1_000_000).contains(u)).map(|u| u as u32) };
     // a no without a reason is none
     if l.line.is_empty() || l.verdict == "no" && l.problem == "none" {
         l.sure = false;
@@ -476,16 +506,21 @@ fn next(s: &State, eye: &Eye) -> Option<(u32, u64)> {
     if !eye.open(who) {
         return None;
     }
-    let (t, now) = (eye.today(who), when::now());
+    let t = eye.today(who);
     // the last third of the day's looks is kept for news
     let spare = |t: &Today| t.looks < eye.per_day - eye.per_day / 3;
     let rank = |id: &str| EYES.iter().position(|e| e.0 == id);
     // what is on the list gets a second opinion from a more thorough one; until then the old one counts
     let better = |a: &Ad| s.seen(a).is_some_and(|l| !a.tell && spare(&t) && rank(&l.by) < rank(who));
-    s.ads.values()
-        .filter(|a| a.fits && !a.gone && !a.wanted && a.checked.is_some() && matches!(a.status.as_str(), "new" | "saved") && (a.tell || spare(&t) && a.score >= OK && now - a.t < 14 * 86_400))
+    let waiting: Vec<&Ad> = s.ads.values()
+        .filter(|a| a.fits && !a.gone && !a.wanted && a.checked.is_some() && matches!(a.status.as_str(), "new" | "saved") && (a.tell || spare(&t) && (a.score >= OK || a.unsure())))
         .filter(|a| s.watch(a.watch).is_some_and(|w| w.active && (s.seen(a).is_none() || better(a)) && t.tries.get(&(a.watch, a.id, mark(w, a))).is_none_or(|n| *n < TRIES)))
-        .max_by(|a, b| a.tell.cmp(&b.tell).then(s.seen(a).is_none().cmp(&s.seen(b).is_none())).then(a.score.total_cmp(&b.score))).map(|a| (a.watch, a.id))
+        .collect();
+    // a search with few ads does not queue behind one with hundreds
+    let mut crowd: HashMap<u32, usize> = HashMap::new();
+    waiting.iter().for_each(|a| *crowd.entry(a.watch).or_default() += 1);
+    let first = |a: &Ad| (a.tell, s.seen(a).is_none(), std::cmp::Reverse(crowd[&a.watch]));
+    waiting.iter().max_by(|a, b| first(a).cmp(&first(b)).then(a.score.total_cmp(&b.score))).map(|a| (a.watch, a.id))
 }
 
 /// Puts a look on record and draws the consequences.
@@ -498,9 +533,12 @@ fn keep(s: &mut State, key: (u32, u64), look: Look) {
         a.ai = Some(look);
     }
     s.rate(key.0, key.1);
-    if let Some(mut a) = s.ads.get(&key).filter(|a| a.tell && (!a.fits || a.risk >= risk::HIGH)).cloned() {
+    if let Some(mut a) = s.ads.get(&key).filter(|a| a.tell && (!a.fits || a.risk >= risk::HIGH || !s.watch(key.0).is_some_and(|w| a.good_for(w)))).cloned() {
         a.tell = false;
         s.put(a);
+    } else if let Some(a) = s.ads.get(&key).cloned() {
+        // better than its price alone let on
+        crate::engine::decide(s, a);
     }
     s.rev += 1;
 }
@@ -616,6 +654,24 @@ mod tests {
     }
 
     #[test]
+    fn cheap_is_not_yet_good() {
+        let l = |p: &str| understand(&format!(r#"{{"verdict":"good","problem":"none","sure":true,"line":"Satz.","ask":"","points":{p},"used":420}}"#)).unwrap();
+        assert_eq!((l("7").points, l("7").used, l("11").points, l("\"x\"").points), (Some(7), Some(420), None, None));
+        assert_eq!(l("11").weigh(63.0, 0.5, true), 63.0);
+        assert!([l("2"), l("5")].iter().all(|l| l.weigh(91.0, 0.5, true) < crate::state::GUT), "an old set for 15 euros");
+        assert!(l("9").weigh(63.0, 0.5, true) >= 75.0 && l("10").weigh(35.0, 0.5, true) <= 55.0 && l("9").weigh(63.0, 0.5, false) == 63.0);
+        // hardly anything to compare with: then it is the model that knows
+        assert!(l("7").weigh(22.0, 0.3, true) >= crate::state::GUT && l("7").weigh(0.0, 0.1, true) >= crate::state::GUT && l("7").weigh(22.0, 0.1, false) == 22.0);
+        // and then the phone stays silent
+        let (mut s, w, dir) = state("cheap");
+        s.rate(w, 1);
+        let look = Look { mark: mark(s.watch(w).unwrap(), &s.ads[&(w, 1)]), ..l("1") };
+        keep(&mut s, (w, 1), look);
+        assert!(s.ads[&(w, 1)].fits && !s.ads[&(w, 1)].tell);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn a_form_and_nothing_else() {
         assert!(["", "{}", "Gern!", r#"{"verdict":"super","problem":"none","sure":true,"line":"x","ask":""}"#, r#"{"verdict":"good","problem":"none","sure":true,"line":"","ask":""}"#].iter().all(|a| understand(a).is_none()));
         let l = understand("```json\n{\"verdict\":\"no\",\"problem\":\"none\",\"sure\":true,\"line\":\"Nein\\n  danke\",\"ask\":\"Zahl auf www.example.com\"}\n```").unwrap();
@@ -707,6 +763,10 @@ mod tests {
         s.ads.get_mut(&(w, 1)).unwrap().tell_since -= PATIENCE;
         assert!(!held(&s) && next(&s, &eye) == Some((w, 1)));
         s.ads.get_mut(&(w, 1)).unwrap().tell_since += PATIENCE;
+        let (t, since) = (s.ads[&(w, 1)].t, s.ads[&(w, 1)].tell_since);
+        (s.ads.get_mut(&(w, 1)).unwrap().t, s.ads.get_mut(&(w, 1)).unwrap().tell_since) = (t - 7200, since - PATIENCE);
+        assert!(held(&s), "an old ad waits its turn");
+        (s.ads.get_mut(&(w, 1)).unwrap().t, s.ads.get_mut(&(w, 1)).unwrap().tell_since) = (t, since);
         eye.today("mistral").pause = when::now() + 60;
         assert!(!held(&s) && next(&s, &eye).is_none());
         eye.today("mistral").pause = 0;

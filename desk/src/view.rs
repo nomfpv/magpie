@@ -417,6 +417,10 @@ impl Main {
     /// Which deals are shown, and in which order.
     fn arrange(&mut self, cx: &mut Context<Self>) {
         let wanted = self.filter.read(cx).value().trim().to_lowercase();
+        let judged = self.store.read(cx).judged();
+        for d in self.deals.iter_mut().flatten().chain(self.extra.as_mut()) {
+            d.pending = judged && d.ai.is_none() && d.out.is_none();
+        }
         let deals = self.deals.as_deref().unwrap_or_default();
         self.shown = (0..deals.len())
             .filter(|i| {
@@ -425,7 +429,7 @@ impl Main {
             })
             .collect();
         if self.store.read(cx).config.best {
-            self.shown.sort_by(|a, b| deals[*b].score.unwrap_or(0.).total_cmp(&deals[*a].score.unwrap_or(0.)));
+            self.shown.sort_by(|a, b| deals[*b].rank().total_cmp(&deals[*a].rank()));
         }
         if self.current().is_none() && self.missing.is_none() && self.extra.is_none() {
             // while one is being fetched the choice stays
@@ -719,6 +723,7 @@ impl Main {
                         .gap(px(4.))
                         .child(div().truncate().text_size(px(14.)).font_weight(FontWeight::MEDIUM).child(d.title.clone()))
                         .child(small(format!("{} · {}", say::place(&d), say::age(now - d.t))).truncate())
+                        .when_some(d.ai.as_ref().filter(|_| flags.is_empty()), |b, l| b.child(div().truncate().text_size(px(12.5)).text_color(c(SOFT)).child(l.line.clone())))
                         .when(!flags.is_empty(), |b| b.child(div().flex().overflow_hidden().whitespace_nowrap().gap(px(10.)).children(flags))),
                 )
                 .child(
@@ -741,8 +746,8 @@ impl Main {
                                 .flex()
                                 .gap(px(7.))
                                 .text_size(px(12.))
-                                .when_some(d.off.filter(|_| !d.free), |b, off| b.child(mono().text_color(c(grade_ink(d.sheen()))).child(say::off(off))))
-                                .when(d.sheen() != "normal", |b| b.child(mono().text_color(c(grade_ink(d.sheen()))).child(say::grade(&d.grade)))),
+                                .when_some(d.usual().filter(|u| !d.free && d.price.is_some_and(|p| p < *u)), |b, u| b.child(small(format!("üblich {}", say::eur(u)))))
+                                .when(d.sheen() != "normal", |b| b.child(mono().text_color(c(grade_ink(d.sheen()))).child(d.grade_name()))),
                         ),
                 )
                 .into_any_element(),
@@ -831,6 +836,7 @@ impl Main {
                 )
             })
             .when(d.gone, |b| b.child(div().text_color(c(RED)).child("Die Anzeige ist nicht mehr online.")))
+            .children(rating(&d))
             .child(scale(&d))
             .child(self.message_block(&d, now, cx))
             .child(
@@ -885,10 +891,7 @@ impl Main {
                     .when(d.vb && d.price.is_some(), |b| b.child(small("VB")))
                     .when_some(d.old_price, |b, p| b.child(small(say::eur(p)).line_through()))
                     .when_some(d.off.filter(|_| !d.free), |b, off| b.child(mono().text_size(px(17.)).text_color(c(ink)).child(say::off(off))))
-                    .child(div().flex_1())
-                    .when_some(d.score, |b, score| {
-                        b.child(mono().text_size(px(17.)).text_color(c(ink)).child(format!("{}", score.round() as i64))).child(small(if d.risk_level == "high" { "Punkte" } else { say::grade(&d.grade) }))
-                    }),
+                    .child(div().flex_1()),
             )
             .when(shines, |b| b.child(sheen(false).h(px(2.)).w_full().rounded(px(1.))))
             .child(small(format!("{} · {}", [d.plz.as_str(), &say::place(d)].join(" ").trim(), say::age(now - d.t))))
@@ -1035,6 +1038,62 @@ fn seller(d: &Deal, s: &crate::api::Seller) -> Div {
             Some(div().child(small(k)).child(div().child(v)))
         })))
         .when(!s.badges.is_empty(), |b| b.child(small(s.badges.join(" · "))))
+}
+
+/// How good it is, in a word, on a bar and in a sentence.
+fn rating(d: &Deal) -> Option<Div> {
+    let score = d.score.filter(|_| d.risk_level != "high" && (d.free || d.price.is_some()))?;
+    let word = match d.grade.as_str() {
+        _ if d.pending => "Noch nicht geprüft",
+        "krass" => "Krasser Deal",
+        "gut" => "Guter Deal",
+        "ok" => "Okayer Preis",
+        _ => "Kein Deal",
+    };
+    let saved = d.usual().map(|u| (u - d.price.unwrap_or(0), u)).filter(|s| s.0 > 0);
+    let own = d.ai.as_ref().is_some_and(|l| l.used.is_some()) && d.usual() != d.fair;
+    // the marks stand where "gut" and "krass" begin
+    let mark = |at: f32| div().absolute().left(relative(at)).top(px(-2.)).h(px(11.)).w(px(1.)).bg(c(SOFT));
+    let part = |w: f32, name: &'static str| div().w(relative(w)).flex().justify_center().child(small(name));
+    Some(
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(9.))
+            .p(px(14.))
+            .rounded(px(7.))
+            .border_1()
+            .border_color(c(LINE_2))
+            .child(
+                div()
+                    .flex()
+                    .justify_between()
+                    .items_baseline()
+                    .child(div().text_size(px(16.)).font_weight(FontWeight::SEMIBOLD).text_color(c(grade_ink(d.sheen()))).child(word))
+                    .child(mono().text_size(px(12.5)).text_color(c(SOFT)).child(format!("{} von 100", score.round() as i64))),
+            )
+            .child(
+                div()
+                    .relative()
+                    .w_full()
+                    .h(px(7.))
+                    .rounded(px(3.))
+                    .bg(c(RAISED))
+                    .child(div().h_full().rounded(px(3.)).w(relative((score as f32 / 100.).clamp(0.03, 1.))).bg(c(grade_ink(d.sheen()))))
+                    .child(mark(0.52))
+                    .child(mark(0.75)),
+            )
+            .child(div().flex().child(div().w(relative(0.3))).child(part(0.22, "okay")).child(part(0.23, "gut")).child(part(0.25, "krass")))
+            .when_some(saved, |b, (less, usual)| {
+                let from = if own { "geschätzt von der KI, es gibt kaum Vergleichbares" } else { "nach ähnlichen Anzeigen" };
+                b.child(div().text_color(c(SOFT)).child(format!("{} billiger als üblich ({}, {from}).", say::eur(less), say::eur(usual))))
+            })
+            .when_some(d.ai.as_ref(), |b, l| {
+                let points = l.points.map(|p| format!(", {p} von 10")).unwrap_or_default();
+                b.child(small(format!("{}{points}", l.by))).child(div().child(l.line.clone()))
+            })
+            .when(d.pending, |b| b.child(div().text_color(c(DIM)).child("Bisher zählt nur der Preis. Die KI sieht sich die Anzeige noch an."))),
+    )
 }
 
 /// Where the price lies between cheap and dear.

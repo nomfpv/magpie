@@ -159,6 +159,21 @@ pub struct Deal {
     pub news: bool,
     pub offers: Vec<Offer>,
     pub similar: Vec<Similar>,
+    pub ai: Option<Look>,
+    /// Cheap so far, but the model has not seen it yet. Set here, not by the server.
+    #[serde(skip)]
+    pub pending: bool,
+}
+
+/// What the model made of it.
+#[derive(Deserialize, Default, Clone, Debug)]
+#[serde(default)]
+pub struct Look {
+    pub verdict: String,
+    pub line: String,
+    pub by: String,
+    pub points: Option<i64>,
+    pub used: Option<i64>,
 }
 
 #[derive(Deserialize, Default, Clone, Debug)]
@@ -330,7 +345,25 @@ impl Deal {
 
     /// How it is shown: what may be a scam does not shine.
     pub fn sheen(&self) -> &str {
-        if self.risk_level == "high" { "normal" } else { &self.grade }
+        match self.grade.as_str() {
+            _ if self.risk_level == "high" => "normal",
+            "krass" | "gut" if self.pending => "ok",
+            g => g,
+        }
+    }
+
+    /// No praise before somebody has looked.
+    pub fn rank(&self) -> f64 {
+        self.score.unwrap_or(0.) * if self.pending { 0.5 } else { 1. }
+    }
+
+    /// What such a thing usually costs. Where there is little to compare with, the model knows better.
+    pub fn usual(&self) -> Option<i64> {
+        self.ai.as_ref().and_then(|l| l.used).filter(|_| self.confidence.is_none_or(|v| v < 0.4)).or(self.fair)
+    }
+
+    pub fn grade_name(&self) -> &'static str {
+        if self.pending { "ungeprüft" } else { crate::say::grade(&self.grade) }
     }
 
     pub fn offer(&self, kind: Option<&String>) -> Option<&Offer> {

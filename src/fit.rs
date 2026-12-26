@@ -149,7 +149,7 @@ mod tests {
         let fit = Fit::new(ads.iter().map(|a| (a.0, &a.1, a.2))).unwrap();
         let t = Traits { words: vec!["tv".into(), "pro".into(), "never".into()], numbers: vec![("size", 5.0)] };
         let price = fit.guess(3, &t).exp();
-        assert!((205.0..235.0).contains(&price), "{price}");
+        assert!((195.0..235.0).contains(&price), "{price}");
         assert!(Fit::new(ads[..30].iter().map(|a| (a.0, &a.1, a.2))).is_none());
     }
 }

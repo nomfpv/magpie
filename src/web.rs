@@ -85,7 +85,11 @@ fn route(app: &App, r: &mut Request) -> Result<Option<Sent>, (u16, String)> {
     let parts: Vec<&str> = path["/api/".len()..].split('/').collect();
     let arg = |k: &str| query.split('&').find_map(|p| p.strip_prefix(k)?.strip_prefix('=')).unwrap_or("");
     let answer = match (r.method(), parts.as_slice()) {
-        (Method::Get, ["state"]) => Ok(app.lock().view()),
+        (Method::Get, ["state"]) => {
+            let mut v = app.lock().view();
+            v["ai"] = app.eye.as_ref().map_or_else(|| json!({"able": false}), |e| e.view());
+            Ok(v)
+        }
         (Method::Get, ["deals"]) => Ok(app.lock().deals(arg("watch").parse().ok(), arg("view"), arg("limit").parse().unwrap_or(100).min(500))),
         (Method::Get, ["deals", id]) => {
             let s = app.lock();

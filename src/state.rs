@@ -2,7 +2,7 @@
 //! an ad is one appended line (the last one counts), so a scan writes a few kilobytes and not the whole memory.
 
 use crate::worth::{self, Market, Sample};
-use crate::{geo, offer, risk, site, when, words};
+use crate::{eye, geo, offer, risk, site, when, words};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
@@ -121,6 +121,7 @@ pub struct Ad {
     pub status: String,
     pub seller: Option<Seller>,
     pub pictures: u32,
+    pub photos: Vec<String>,
     pub details: Vec<(String, String)>,
     /// When the ad's own page was read.
     pub checked: Option<i64>,
@@ -128,6 +129,9 @@ pub struct Ad {
     pub alerted: bool,
     /// Waits to be told (quiet hours, server away).
     pub tell: bool,
+    pub tell_since: i64,
+    /// What the model made of it, see `eye`.
+    pub ai: Option<eye::Look>,
     /// Came with the first look, not news.
     pub old_news: bool,
     /// When a message went out from here, and with what words.
@@ -448,7 +452,11 @@ impl State {
         let Some(w) = self.watch(id) else { return };
         let now = when::now();
         a.reasons.clear();
-        let verdict = fits(w, &a, self.km(&a), self.category(w));
+        let ai = self.seen(&a).cloned();
+        let verdict = fits(w, &a, self.km(&a), self.category(w)).and_then(|v| match &ai {
+            Some(l) if l.rejects(w) => Err(format!("{}{}", eye::SAYS, l.line)),
+            _ => Ok(v),
+        });
         a.fits = verdict.is_ok();
         a.slip = verdict.as_ref().ok().and_then(|_| slip(w, &a, self.category(w)));
         a.out = verdict.as_ref().err().cloned();
@@ -549,7 +557,22 @@ impl State {
         });
         a.risk = r.points;
         a.reasons.extend(r.reasons);
+        if let Some(l) = ai {
+            // it may warn of fraud, but it never gives the all-clear: the seller has a hand in what it reads
+            if l.fraud() {
+                a.risk = a.risk.max(risk::HIGH);
+            }
+            a.reasons.insert(0, (l.verdict == "good", format!("{}{}", eye::SAYS, l.line)));
+            if !l.ask.is_empty() && a.out.is_none() {
+                a.reasons.push((false, format!("Frag nach: {}", l.ask)));
+            }
+        }
         self.put(a);
+    }
+
+    /// The model's look at the ad as it is now.
+    pub fn seen<'a>(&self, a: &'a Ad) -> Option<&'a eye::Look> {
+        a.ai.as_ref().filter(|l| self.watch(a.watch).is_some_and(|w| l.mark == eye::mark(w, a)))
     }
 
     pub fn km(&self, a: &Ad) -> Option<u32> {
@@ -581,14 +604,16 @@ impl State {
         let offers: Vec<Value> = self.offers(a).iter().map(|o| json!({"kind": o.kind, "price": o.price, "text": o.text, "recommended": o.recommended})).collect();
         let reasons: Vec<Value> = a.reasons.iter().map(|(good, text)| json!({"good": good, "text": text})).collect();
         let off = a.fair.zip(a.price.or(a.free.then_some(0))).map(|(f, p)| 1.0 - f64::from(p) / f);
-        json!({
+        let mut v = json!({
             "id": a.id, "watch": a.watch, "title": a.title, "text": a.text, "price": a.price, "old_price": a.old_price, "vb": a.vb, "free": a.free,
             "shipping": a.shipping, "direct_buy": a.direct_buy, "plz": a.plz, "place": a.place, "km": self.km(a), "t": a.t, "seen": a.seen, "url": a.url(),
             "image": a.image, "fair": whole(a.fair), "low": whole(a.low), "high": whole(a.high), "off": off, "score": a.score.round() as u32,
             "grade": a.grade(), "basis": a.basis.round() as u32, "confidence": a.confidence, "risk": a.risk,
             "risk_level": if a.risk >= risk::HIGH { "high" } else if a.risk >= risk::WATCH { "watch" } else { "low" },
             "reasons": reasons, "seller": a.seller, "status": a.status, "sent": a.sent, "said": a.said, "gone": a.gone, "out": a.out, "alerted": a.alerted, "news": a.alerted || a.tell, "offers": offers, "similar": similar,
-        })
+        });
+        v["ai"] = self.seen(a).map(|l| json!({"verdict": l.verdict, "problem": l.problem, "line": l.line, "ask": l.ask})).into();
+        v
     }
 
     pub fn deals(&self, watch: Option<u32>, view: &str, limit: usize) -> Value {
@@ -598,7 +623,7 @@ impl State {
             "all" => a.fits && a.status != "hidden",
             // what a rule threw out although the price is low: to see that nothing good is among it
             "out" => a.out.is_some() && !a.wanted && !a.gone && a.status != "hidden" && now - a.t < 7 * 86_400
-                && a.fair.zip(a.price).is_some_and(|(f, p)| (0.2 * f..0.7 * f).contains(&f64::from(p))),
+                && (a.out.as_ref().is_some_and(|o| o.starts_with(eye::SAYS)) || a.fair.zip(a.price).is_some_and(|(f, p)| (0.2 * f..0.7 * f).contains(&f64::from(p)))),
             _ => a.fits && a.score >= OK && a.status != "hidden" && !a.gone,
         };
         let mut v: Vec<&Ad> = self.ads.values().filter(|a| watch.is_none_or(|w| w == a.watch)).filter(wanted).collect();

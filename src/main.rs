@@ -1,6 +1,7 @@
 //! magpie: watches kleinanzeigen.de and only calls when something shiny turns up.
 
 mod engine;
+mod eye;
 mod fit;
 mod geo;
 mod hand;
@@ -29,7 +30,10 @@ Opens a page on MAGPIE_LISTEN (default 127.0.0.1:3131).
   MAGPIE_PUSH_CERT        file with its certificate, if it signed that itself
   MAGPIE_HAND_URL         the sender next door, see the folder hand
   MAGPIE_HAND_TOKEN_FILE  file with the token for it
-  MAGPIE_HAND_PORT        port of its login window (default 3133)";
+  MAGPIE_HAND_PORT        port of its login window (default 3133)
+  MAGPIE_VIBE             Mistral's program vibe, for a second look at every deal
+  MAGPIE_VIBE_KEY_FILE    file with the key for it
+  MAGPIE_VIBE_PER_DAY     looks per day at most (default 200)";
 
 fn start() -> Result<(), String> {
     let env = |k: &str, or: &str| std::env::var(k).unwrap_or_else(|_| or.into());
@@ -37,7 +41,7 @@ fn start() -> Result<(), String> {
     let state = state::State::load(dir.clone().into()).map_err(|e| format!("{dir}: {e}"))?;
     let listen = env("MAGPIE_LISTEN", "127.0.0.1:3131");
     let server = Arc::new(tiny_http::Server::http(&listen).map_err(|e| format!("{listen}: {e}"))?);
-    let app = Arc::new(engine::App { state: Mutex::new(state), wake: Condvar::new(), client: Mutex::new(site::Client::new()), push: push::Door::from_env()?, hand: hand::Hand::from_env()? });
+    let app = Arc::new(engine::App { state: Mutex::new(state), wake: Condvar::new(), client: Mutex::new(site::Client::new()), push: push::Door::from_env()?, hand: hand::Hand::from_env()?, eye: eye::Eye::from_env()? });
     println!("magpie on http://{listen}, {}", if app.push.is_some() { "telling the phone" } else { "no phone set up" });
     // a preview or a message takes a while: the others keep answering meanwhile
     for _ in 0..4 {
@@ -46,6 +50,8 @@ fn start() -> Result<(), String> {
     }
     let telling = app.clone();
     std::thread::spawn(move || push::run(&telling));
+    let looking = app.clone();
+    std::thread::spawn(move || eye::run(&looking));
     engine::run(&app);
     Ok(())
 }

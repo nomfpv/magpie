@@ -587,7 +587,14 @@ async function loadAccount() {
     renderInspector();
   } catch { /* the next look tells */ }
 }
+function renderAi() {
+  const a = S.data?.ai;
+  $('#ai-state').textContent = !a?.able ? 'Aus. Mistral Vibe kann Text und Fotos jedes Deals prüfen, bevor er gemeldet wird. Wie das geht, steht im README.'
+    : a.line ? `${a.line} Deals kommen solange ohne KI-Check.`
+      : `An, mit ${a.model}. Heute ${a.today} von höchstens ${a.per_day} Anzeigen geprüft.`;
+}
 function renderAccount() {
+  renderAi();
   const a = S.account;
   $('#account').hidden = !a?.able;
   if (!a?.able) return;

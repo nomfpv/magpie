@@ -29,6 +29,7 @@ pub struct App {
     pub client: Mutex<Client>,
     pub push: Option<push::Door>,
     pub hand: Option<crate::hand::Hand>,
+    pub eye: Option<crate::eye::Eye>,
 }
 
 #[derive(Debug)]
@@ -431,6 +432,7 @@ fn read(app: &App, w: u32, id: u64, r: Result<Detail, Trouble>) -> Result<(), Tr
         a.shipping = false;
     }
     a.pictures = d.pictures;
+    a.photos = d.photos;
     a.direct_buy |= d.direct_buy;
     a.details = d.details;
     a.seller = Some(Seller { name: d.seller, since: d.since, badges: d.badges, ads: d.ads, commercial: d.commercial });
@@ -469,6 +471,7 @@ fn decide(s: &mut State, mut a: Ad) {
         || a.slip.is_some() && age < 30 * DAY;
     if good && news && !a.alerted && !a.tell && !a.gone && a.status == "new" && a.risk < risk::HIGH && !s.told_before(&a) {
         a.tell = true;
+        a.tell_since = now;
         s.put(a);
     }
 }

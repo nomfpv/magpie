@@ -46,6 +46,7 @@ pub struct Detail {
     pub price: Price,
     pub details: Vec<(String, String)>,
     pub pictures: u32,
+    pub photos: Vec<String>,
     pub direct_buy: bool,
     pub seller: String,
     pub since: Option<String>,
@@ -226,6 +227,7 @@ pub fn parse_detail(page: &str) -> Option<Detail> {
         price: price(&html::text(html::by_id(page, "viewad-price", "</h2>").unwrap_or(""))),
         details,
         pictures: page.matches("class=\"galleryimage-element").count() as u32,
+        photos: page.split("class=\"galleryimage-element").skip(1).filter_map(|g| html::attr(html::between(g, "<img", ">")?, "src").map(html::decode)).take(crate::eye::PHOTOS).collect(),
         direct_buy: page.contains("Direkt kaufen</") || page.contains("Sicher bezahlen</"),
         seller: name.unwrap_or_default(),
         since: words.split("Aktiv seit ").nth(1).and_then(|s| s.get(..10)).map(String::from),
@@ -325,10 +327,13 @@ mod tests {
     fn detail() {
         let d = parse_detail(r#"<h1 id="viewad-title" class="b"><span class="pvap-reserved-title is-hidden">Reserviert</span> TV 55</h1>
 <h2 id="viewad-price"> 300 € VB</h2><div id="viewad-details"><li class="addetailslist--detail"> Zustand<span class="addetailslist--detail--value" > Defekt</span></li></div>
+<div class="galleryimage-element current" data-ix="0"><img src="https://img.kleinanzeigen.de/a?rule=$_59.AUTO" alt="x"/></div><div class="galleryimage-element"><img
+src="https://img.kleinanzeigen.de/b?rule=$_59.AUTO"/></div>
 <p id="viewad-description-text">Eins<br/>Zwei</p><div id="viewad-contact"><span class="text userprofile-vip"><a>Kim</a></span><a class="userbadge-tag"><i></i> TOP&nbsp;Zufriedenheit</a>
 <span class="userprofile-vip-details-text">Privater Nutzer</span><span class="userprofile-vip-details-text">Aktiv seit 21.01.2012</span> 40 Anzeigen online</div>viewad-ad-id-box"#).unwrap();
         assert_eq!((d.title.as_str(), d.text.as_str(), d.reserved, d.price.euro), ("TV 55", "Eins Zwei", false, Some(300)));
         assert_eq!((d.seller.as_str(), d.since.as_deref(), d.ads), ("Kim", Some("21.01.2012"), Some(40)));
         assert_eq!((d.details[0].1.as_str(), d.badges.len()), ("Defekt", 1));
+        assert_eq!((d.pictures, d.photos), (2, vec!["https://img.kleinanzeigen.de/a?rule=$_59.AUTO".to_string(), "https://img.kleinanzeigen.de/b?rule=$_59.AUTO".to_string()]));
     }
 }

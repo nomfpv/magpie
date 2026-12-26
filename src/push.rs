@@ -58,9 +58,12 @@ fn message(s: &State, a: &Ad) -> Value {
         body.push_str(", Versand möglich");
     }
     if a.risk >= risk::WATCH
-        && let Some((_, why)) = a.reasons.iter().find(|r| !r.0)
+        && let Some((_, why)) = a.reasons.iter().find(|r| !r.0 && !r.1.starts_with(crate::eye::SAYS))
     {
         body.push_str(&format!("\nVorsicht: {why}"));
+    }
+    if let Some(l) = s.seen(a) {
+        body.push_str(&format!("\n{}{}", crate::eye::SAYS, l.line));
     }
     let hot = a.grade() == "krass";
     let offer = s.offers(a).into_iter().find(|o| o.recommended).map(|o| o.text);
@@ -83,12 +86,15 @@ pub fn run(app: &App) {
                 a.tell = false;
                 s.put(a);
             }
-            let best = s.ads.values().filter(|a| a.tell).max_by(|a, b| a.score.total_cmp(&b.score));
+            // a moment for the second look, so that nobody runs for a remote control
+            let held = |a: &Ad| app.eye.as_ref().zip(s.watch(a.watch)).is_some_and(|(e, w)| s.seen(a).is_none() && e.awaited(w, a));
+            let holding = s.ads.values().any(|a| a.tell && held(a));
+            let best = s.ads.values().filter(|a| a.tell && !held(a)).max_by(|a, b| a.score.total_cmp(&b.score));
             match best {
                 Some(a) if !quiet && (sent.len() < PER_HOUR || a.grade() == "krass") => ((a.watch, a.id), a.price, message(&s, a), s.offers(a).into_iter().find(|o| o.recommended).and_then(|o| o.price)),
                 _ => {
                     // a finished check wakes us; the clock alone is enough for the end of the quiet hours
-                    let wait = if best.is_some() { 60 } else { 3600 };
+                    let wait = if holding && !quiet { 5 } else if best.is_some() { 60 } else { 3600 };
                     drop(app.wake.wait_timeout(s, Duration::from_secs(wait)));
                     continue;
                 }

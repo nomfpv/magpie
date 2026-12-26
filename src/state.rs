@@ -1,0 +1,693 @@
+//! Everything magpie remembers. Small files: `magpie.json` for searches and settings, `ads.jsonl` where every change of
+//! an ad is one appended line (the last one counts), so a scan writes a few kilobytes and not the whole memory.
+
+use crate::worth::{self, Market, Sample};
+use crate::{geo, offer, risk, site, when, words};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::collections::{HashMap, HashSet};
+use std::fs;
+use std::io::Write;
+use std::path::PathBuf;
+
+const KEEP_DAYS: i64 = 45;
+const KEEP_ADS: usize = 4000;
+/// Fewer comparable ads than this: still learning.
+const LEARNED: usize = 25;
+pub const OK: f64 = 30.0;
+const GUT: f64 = 52.0;
+const KRASS: f64 = 75.0;
+/// "Zu verschenken" is a shelf of its own, whatever the thing is.
+const GIVEAWAY: u32 = 192;
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Settings {
+    pub plz: String,
+    pub radius_km: Option<u32>,
+    pub name: String,
+    pub quiet: Option<Quiet>,
+    pub push: bool,
+    pub pickup: String,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Settings { plz: String::new(), radius_km: Some(50), name: String::new(), quiet: None, push: true, pickup: "heute oder morgen".into() }
+    }
+}
+
+#[derive(Clone, Copy, Serialize, Deserialize)]
+pub struct Quiet {
+    pub from: u32,
+    pub to: u32,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Watch {
+    pub id: u32,
+    pub name: String,
+    pub query: String,
+    pub active: bool,
+    pub must: Vec<String>,
+    pub not: Vec<String>,
+    pub price_min: Option<u32>,
+    pub price_max: Option<u32>,
+    pub radius_km: Option<u32>,
+    pub shipping: bool,
+    pub defects: bool,
+    pub commercial: bool,
+    pub level: String,
+    pub category: Option<u32>,
+    pub created: i64,
+    /// Result pages read so far to learn the prices.
+    pub learned: u32,
+    #[serde(skip)]
+    pub every: i64,
+    #[serde(skip)]
+    pub last: Option<i64>,
+    #[serde(skip)]
+    pub next: i64,
+}
+
+impl Default for Watch {
+    fn default() -> Self {
+        Watch {
+            id: 0, name: String::new(), query: String::new(), active: true, must: vec![], not: vec![], price_min: None, price_max: None,
+            radius_km: None, shipping: true, defects: false, commercial: true, level: "gut".into(), category: None, created: 0,
+            learned: 0, every: 0, last: None, next: 0,
+        }
+    }
+}
+
+#[derive(Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct Seller {
+    pub name: String,
+    pub since: Option<String>,
+    pub badges: Vec<String>,
+    pub ads: Option<u32>,
+    pub commercial: bool,
+}
+
+#[derive(Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct Ad {
+    pub watch: u32,
+    pub id: u64,
+    pub path: String,
+    pub category: u32,
+    pub title: String,
+    pub text: String,
+    pub image: Option<String>,
+    pub price: Option<u32>,
+    pub old_price: Option<u32>,
+    pub vb: bool,
+    pub free: bool,
+    pub shipping: bool,
+    pub direct_buy: bool,
+    pub wanted: bool,
+    pub plz: String,
+    pub place: String,
+    pub t: i64,
+    pub seen: i64,
+    pub status: String,
+    pub seller: Option<Seller>,
+    pub pictures: u32,
+    pub details: Vec<(String, String)>,
+    /// When the ad's own page was read.
+    pub checked: Option<i64>,
+    pub gone: bool,
+    pub alerted: bool,
+    /// Waits to be told (quiet hours, server away).
+    pub tell: bool,
+    /// Came with the first look, not news.
+    pub old_news: bool,
+    // what we make of it
+    pub fits: bool,
+    pub fair: Option<f64>,
+    pub low: Option<f64>,
+    pub high: Option<f64>,
+    pub basis: f64,
+    pub confidence: f64,
+    pub score: f64,
+    pub risk: u32,
+    pub reasons: Vec<(bool, String)>,
+    pub similar: Vec<u64>,
+}
+
+impl Ad {
+    pub fn grade(&self) -> &'static str {
+        match self.score {
+            _ if !self.fits => "normal",
+            KRASS.. => "krass",
+            GUT.. => "gut",
+            OK.. => "ok",
+            _ => "normal",
+        }
+    }
+
+    pub fn url(&self) -> String {
+        format!("https://www.kleinanzeigen.de{}", self.path)
+    }
+
+    fn broken(&self) -> bool {
+        self.details.iter().any(|(k, v)| k == "Zustand" && v.to_lowercase().contains("defekt")) || words::broken(&self.title, &self.text).is_some()
+    }
+}
+
+#[derive(Serialize, Deserialize, Default)]
+#[serde(default)]
+struct Saved {
+    settings: Settings,
+    watches: Vec<Watch>,
+    last_id: u32,
+}
+
+pub struct State {
+    pub settings: Settings,
+    pub watches: Vec<Watch>,
+    last_id: u32,
+    pub ads: HashMap<(u32, u64), Ad>,
+    pub markets: HashMap<u32, Market>,
+    pub rev: u64,
+    dir: PathBuf,
+    log: Option<fs::File>,
+    pub last_scan: Option<i64>,
+    pub blocked_until: Option<i64>,
+    pub refusals: u32,
+    pub offline: bool,
+    /// Local day and how often we looked on it.
+    scans: (i64, u32),
+}
+
+impl State {
+    pub fn load(dir: PathBuf) -> std::io::Result<State> {
+        fs::create_dir_all(&dir)?;
+        let saved: Saved = match fs::read(dir.join("magpie.json")) {
+            Ok(b) => serde_json::from_slice(&b)?,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Saved::default(),
+            Err(e) => return Err(e),
+        };
+        let mut s = State {
+            settings: saved.settings, watches: saved.watches, last_id: saved.last_id, ads: HashMap::new(), markets: HashMap::new(),
+            // higher than anything an open page has seen before a restart
+            rev: when::now() as u64, dir, log: None, last_scan: None, blocked_until: None, refusals: 0, offline: false, scans: (0, 0),
+        };
+        // a half-written last line (power cut) is skipped
+        for line in fs::read_to_string(s.dir.join("ads.jsonl")).unwrap_or_default().lines() {
+            if let Ok(ad) = serde_json::from_str::<Ad>(line) {
+                s.ads.insert((ad.watch, ad.id), ad);
+            }
+        }
+        // a newer magpie may judge differently; nothing is written before `tidy`
+        for id in s.watches.iter().map(|w| w.id).collect::<Vec<_>>() {
+            s.learn(id);
+            s.rate_all(id);
+        }
+        s.tidy()?;
+        Ok(s)
+    }
+
+    /// Forgets old ads and writes the file anew. At start and once a day.
+    pub fn tidy(&mut self) -> std::io::Result<()> {
+        let since = when::now() - KEEP_DAYS * 86_400;
+        let ids: Vec<u32> = self.watches.iter().map(|w| w.id).collect();
+        let kept = |a: &Ad| matches!(a.status.as_str(), "saved" | "contacted");
+        self.ads.retain(|k, a| ids.contains(&k.0) && (a.t >= since || kept(a)));
+        for id in ids {
+            let mut mine: Vec<(i64, u64)> = self.ads.values().filter(|a| a.watch == id && !kept(a)).map(|a| (a.t, a.id)).collect();
+            if mine.len() > KEEP_ADS {
+                mine.sort_unstable();
+                for (_, ad) in &mine[..mine.len() - KEEP_ADS] {
+                    self.ads.remove(&(id, *ad));
+                }
+            }
+            self.learn(id);
+        }
+        let mut out = Vec::new();
+        for a in self.ads.values() {
+            serde_json::to_writer(&mut out, a)?;
+            out.push(b'\n');
+        }
+        self.log = None;
+        self.replace("ads.jsonl", &out)?;
+        self.log = Some(fs::OpenOptions::new().append(true).open(self.dir.join("ads.jsonl"))?);
+        Ok(())
+    }
+
+    fn replace(&self, name: &str, data: &[u8]) -> std::io::Result<()> {
+        let part = self.dir.join(format!("{name}.part"));
+        let mut f = fs::File::create(&part)?;
+        f.write_all(data)?;
+        f.sync_all()?;
+        drop(f);
+        fs::rename(part, self.dir.join(name))
+    }
+
+    pub fn save(&mut self) {
+        self.rev += 1;
+        let s = Saved { settings: self.settings.clone(), watches: self.watches.clone(), last_id: self.last_id };
+        if let Err(e) = serde_json::to_vec_pretty(&s).map_err(Into::into).and_then(|b| self.replace("magpie.json", &b)) {
+            eprintln!("could not save: {e}");
+        }
+    }
+
+    /// Keeps an ad, in memory and on disk.
+    pub fn put(&mut self, ad: Ad) {
+        self.rev += 1;
+        if let Some(f) = &mut self.log
+            && let Ok(mut line) = serde_json::to_vec(&ad)
+        {
+            line.push(b'\n');
+            if let Err(e) = f.write_all(&line) {
+                eprintln!("could not save an ad: {e}");
+            }
+        }
+        self.ads.insert((ad.watch, ad.id), ad);
+    }
+
+    pub fn watch(&self, id: u32) -> Option<&Watch> {
+        self.watches.iter().find(|w| w.id == id)
+    }
+
+    pub fn watch_mut(&mut self, id: u32) -> Option<&mut Watch> {
+        self.watches.iter_mut().find(|w| w.id == id)
+    }
+
+    pub fn add_watch(&mut self, mut w: Watch) -> u32 {
+        self.last_id += 1;
+        w.id = self.last_id;
+        w.created = when::now();
+        self.watches.push(w);
+        self.save();
+        self.last_id
+    }
+
+    pub fn remove_watch(&mut self, id: u32) {
+        self.watches.retain(|w| w.id != id);
+        self.markets.remove(&id);
+        self.save();
+        self.forget(id);
+    }
+
+    /// Another query: what was found so far belongs to the old one.
+    pub fn forget(&mut self, id: u32) {
+        self.ads.retain(|k, _| k.0 != id);
+        if let Err(e) = self.tidy() {
+            eprintln!("could not tidy up: {e}");
+        }
+    }
+
+    // ---- the market
+
+    fn sample(w: &Watch, a: &Ad) -> Option<Sample> {
+        // what is no such thing must not set its price
+        let other = a.wanted || a.free || words::wanted(&a.title) || words::swap_or_rent(&a.title) || (words::accessory(&a.title, &w.query).is_some() || words::part_for(&a.text, &w.query));
+        if other {
+            return None;
+        }
+        Some(Sample::new(a.id, &a.title, a.category, a.price?, a.t, a.broken(), worth::is_screen(a.category, &w.query)))
+    }
+
+    /// Reads a search's prices from its ads again.
+    pub fn learn(&mut self, id: u32) {
+        let Some(w) = self.watch(id) else { return };
+        let m = Market::of(self.ads.values().filter(|a| a.watch == id).filter_map(|a| Self::sample(w, a)).collect());
+        self.markets.insert(id, m);
+    }
+
+    /// The shelf the thing usually stands on: chosen, or where more than half of the ads are.
+    pub fn category(&self, w: &Watch) -> Option<u32> {
+        if w.category.is_some() {
+            return w.category;
+        }
+        let m = self.markets.get(&w.id)?;
+        let mut n: HashMap<u32, usize> = HashMap::new();
+        for s in &m.samples {
+            *n.entry(s.category).or_default() += 1;
+        }
+        let (c, most) = n.into_iter().max_by_key(|x| x.1)?;
+        (most * 2 > m.samples.len() && most >= 5).then_some(c)
+    }
+
+    pub fn scanned(&mut self) {
+        let now = when::now();
+        let day = when::day(now);
+        self.scans = (day, if self.scans.0 == day { self.scans.1 + 1 } else { 1 });
+        self.last_scan = Some(now);
+    }
+
+    /// Everything on a result page: new ads and changed prices. Returns the ones to look at.
+    pub fn take(&mut self, id: u32, found: Vec<site::Found>, first_look: bool) -> Vec<u64> {
+        let now = when::now();
+        let mut fresh = Vec::new();
+        for f in found {
+            let price = f.price.euro.filter(|p| *p > 0);
+            match self.ads.get(&(id, f.id)) {
+                Some(old) if old.price == price || price.is_none() => continue,
+                Some(old) => {
+                    let mut ad = old.clone();
+                    if price < ad.price {
+                        ad.old_price = ad.price;
+                        // cheaper now: worth telling again
+                        ad.alerted = false;
+                    }
+                    ad.price = price;
+                    ad.vb = f.price.vb;
+                    ad.gone = false;
+                    self.ads.insert((id, f.id), ad);
+                }
+                None => {
+                    self.ads.insert((id, f.id), Ad {
+                        watch: id, id: f.id, path: f.path, category: f.category, title: f.title, text: f.text.chars().take(600).collect(), image: f.image,
+                        price, old_price: f.old_price, vb: f.price.vb, free: f.price.free, shipping: f.shipping, direct_buy: f.direct_buy, wanted: f.wanted,
+                        plz: f.plz, place: f.place, t: f.t.unwrap_or(now), seen: now, status: "new".into(), old_news: first_look, ..Ad::default()
+                    });
+                }
+            }
+            fresh.push(f.id);
+        }
+        // first all prices, then the verdicts: the ads of one page know each other
+        for ad in &fresh {
+            let s = self.watch(id).zip(self.ads.get(&(id, *ad))).and_then(|(w, a)| Self::sample(w, a));
+            if let Some(s) = s {
+                self.markets.entry(id).or_default().add(s);
+            }
+        }
+        for ad in &fresh {
+            self.rate(id, *ad);
+        }
+        fresh
+    }
+
+    pub fn rate_all(&mut self, id: u32) {
+        let ids: Vec<u64> = self.ads.values().filter(|a| a.watch == id).map(|a| a.id).collect();
+        for ad in ids {
+            self.rate(id, ad);
+        }
+    }
+
+    /// Makes up its mind about one ad.
+    pub fn rate(&mut self, id: u32, ad: u64) {
+        let Some(mut a) = self.ads.get(&(id, ad)).cloned() else { return };
+        let Some(w) = self.watch(id) else { return };
+        let now = when::now();
+        a.reasons.clear();
+        let verdict = fits(w, &a, self.km(&a), self.category(w));
+        a.fits = verdict.is_some();
+
+        // "1 €" with the real price in the text
+        let asked = match a.price {
+            None => a.free.then_some(0),
+            Some(p) => match risk::real_price(&a.text, p) {
+                Some(real) => {
+                    a.reasons.push((false, format!("Im Text stehen {real} € statt {p} €")));
+                    Some(real)
+                }
+                None if p <= 2 => {
+                    a.reasons.push((false, "Der Preis ist nur ein Platzhalter".into()));
+                    None
+                }
+                None => Some(p),
+            },
+        };
+        let me = Sample::new(a.id, &a.title, a.category, asked.unwrap_or(0), a.t, a.broken(), worth::is_screen(a.category, &w.query));
+        let mut guess = self.markets.get(&id).and_then(|m| m.worth(&me, now));
+        let flaw = words::flaw(&a.title, &a.text).filter(|_| !me.broken);
+        if let Some((what, left)) = flaw {
+            if let Some(g) = &mut guess {
+                (g.fair, g.low, g.high) = (g.fair * left, g.low * left, g.high * left);
+            }
+            if left < 0.95 {
+                a.reasons.push((false, if left < 0.6 { format!("Makel im Text: {what}. Marktpreis dafür halbiert") } else { format!("Im Text: {what}") }));
+            }
+        }
+        a.score = 0.0;
+        (a.fair, a.low, a.high, a.basis, a.confidence) = (None, None, None, 0.0, 0.0);
+        a.similar.clear();
+        if let Some(g) = guess {
+            if let Some(p) = asked {
+                a.score = worth::score(f64::from(p), &g) * verdict.unwrap_or(0.0);
+            }
+            (a.fair, a.low, a.high, a.basis, a.confidence) = (Some(g.fair), Some(g.low), Some(g.high), g.basis, g.confidence);
+            a.similar = g.similar;
+        }
+        if a.score > 0.0 {
+            a.score += if a.vb { 3.0 } else { 0.0 } + if a.old_price.is_some() { 4.0 } else { 0.0 };
+            if now - a.t > 4 * 86_400 {
+                // a real bargain would be gone by now
+                a.score -= 8.0;
+            }
+            a.score = a.score.clamp(0.0, 100.0);
+        }
+        let off = asked.zip(a.fair).map(|(p, f)| 1.0 - f64::from(p) / f);
+        if let Some(o) = off
+            && o >= 0.08
+            && !a.free
+        {
+            let how = if a.confidence < 0.4 { "Geschätzt " } else { "" };
+            a.reasons.push((true, format!("{how}{:.0} % unter vergleichbaren Anzeigen", o * 100.0)));
+        }
+        // almost nothing for a lot is mostly something else: a part, a box, a typing error
+        if off.is_some_and(|o| o > 0.75) && !a.free && a.confidence < 0.5 && a.score > 0.0 {
+            a.score = a.score.min(60.0);
+            a.reasons.push((false, "Extrem billig: vielleicht nur ein Teil davon".into()));
+        }
+        if a.free {
+            a.reasons.push((true, "Wird verschenkt".into()));
+        }
+        if let Some(o) = a.old_price {
+            a.reasons.push((true, format!("Preis gesenkt, vorher {o} €")));
+        }
+        if a.confidence < 0.4 && a.fair.is_some() {
+            a.reasons.push((false, "Wenig Vergleichbares, der Marktpreis ist unsicher".into()));
+        }
+
+        // one text in several towns: the classic of stolen ads
+        let copies: HashSet<&str> = if a.text.len() > 80 {
+            self.ads.values().filter(|b| b.id != a.id && b.plz != a.plz && b.title == a.title && b.text.get(..80) == a.text.get(..80)).map(|b| b.plz.as_str()).collect()
+        } else {
+            HashSet::new()
+        };
+        let detail = a.seller.as_ref().map(|s| site::Detail {
+            text: a.text.clone(), pictures: a.pictures, direct_buy: a.direct_buy, since: s.since.clone(), badges: s.badges.clone(), commercial: s.commercial,
+            ..site::Detail::default()
+        });
+        let r = risk::look(&risk::Input {
+            title: &a.title, text: &a.text, price: a.price, off, fair: a.fair, detail: detail.as_ref(), picture: a.image.is_some(), shipping: a.shipping,
+            copies: copies.len(), now,
+        });
+        a.risk = r.points;
+        a.reasons.extend(r.reasons);
+        self.put(a);
+    }
+
+    pub fn km(&self, a: &Ad) -> Option<u32> {
+        geo::km(&self.settings.plz, &a.plz)
+    }
+
+    /// The same offer was told lately: found by another search, or put in again under a new number.
+    pub fn told_before(&self, a: &Ad) -> bool {
+        let told = |b: &&Ad| b.alerted || b.tell;
+        self.ads.values().filter(told).any(|b| {
+            if b.id == a.id { b.watch != a.watch && b.price <= a.price } else { b.title == a.title && b.plz == a.plz && b.price <= a.price && a.t - b.t < 7 * 86_400 }
+        })
+    }
+
+    // ---- as the page sees it
+
+    pub fn offers(&self, a: &Ad) -> Vec<offer::Offer> {
+        let reach = self.watch(a.watch).and_then(|w| w.radius_km).unwrap_or(60);
+        offer::offers(&offer::Input {
+            id: a.id, title: &a.title, price: a.price, vb: a.vb, free: a.free, fair: a.fair, score: a.score, days: (when::now() - a.t) / 86_400,
+            lowered: a.old_price.is_some(), near: self.km(a).is_some_and(|k| k <= reach), shipping: a.shipping,
+            seller: a.seller.as_ref().map_or("", |s| &s.name), me: &self.settings.name, pickup: &self.settings.pickup,
+        })
+    }
+
+    pub fn deal(&self, a: &Ad) -> Value {
+        let whole = |x: Option<f64>| x.map(|x| x.round() as u32);
+        let similar: Vec<Value> = a.similar.iter().filter_map(|i| self.ads.get(&(a.watch, *i))).map(|b| json!({"title": b.title, "price": b.price, "t": b.t})).collect();
+        let offers: Vec<Value> = self.offers(a).iter().map(|o| json!({"kind": o.kind, "price": o.price, "text": o.text, "recommended": o.recommended})).collect();
+        let reasons: Vec<Value> = a.reasons.iter().map(|(good, text)| json!({"good": good, "text": text})).collect();
+        let off = a.fair.zip(a.price.or(a.free.then_some(0))).map(|(f, p)| 1.0 - f64::from(p) / f);
+        json!({
+            "id": a.id, "watch": a.watch, "title": a.title, "text": a.text, "price": a.price, "old_price": a.old_price, "vb": a.vb, "free": a.free,
+            "shipping": a.shipping, "direct_buy": a.direct_buy, "plz": a.plz, "place": a.place, "km": self.km(a), "t": a.t, "seen": a.seen, "url": a.url(),
+            "image": a.image, "fair": whole(a.fair), "low": whole(a.low), "high": whole(a.high), "off": off, "score": a.score.round() as u32,
+            "grade": a.grade(), "basis": a.basis.round() as u32, "confidence": a.confidence, "risk": a.risk,
+            "risk_level": if a.risk >= risk::HIGH { "high" } else if a.risk >= risk::WATCH { "watch" } else { "low" },
+            "reasons": reasons, "seller": a.seller, "status": a.status, "gone": a.gone, "alerted": a.alerted, "offers": offers, "similar": similar,
+        })
+    }
+
+    pub fn deals(&self, watch: Option<u32>, view: &str, limit: usize) -> Value {
+        let wanted = |a: &&Ad| match view {
+            "saved" => matches!(a.status.as_str(), "saved" | "contacted"),
+            "all" => a.fits && a.status != "hidden",
+            _ => a.fits && a.score >= OK && a.status != "hidden" && !a.gone,
+        };
+        let mut v: Vec<&Ad> = self.ads.values().filter(|a| watch.is_none_or(|w| w == a.watch)).filter(wanted).collect();
+        v.sort_by_key(|a| (std::cmp::Reverse(a.t), std::cmp::Reverse(a.id), a.watch));
+        // one ad found by two searches is one deal
+        let mut seen = HashSet::new();
+        v.retain(|a| seen.insert(a.id));
+        json!({"deals": v.into_iter().take(limit).map(|a| self.deal(a)).collect::<Vec<_>>()})
+    }
+
+    pub fn watch_view(&self, w: &Watch) -> Value {
+        let empty = Market::default();
+        let m = self.markets.get(&w.id).unwrap_or(&empty);
+        let shelves = shelves(m.samples.iter().map(|s| s.category));
+        let day = when::day(when::now());
+        let (mut today, mut hits) = (0, 0);
+        for a in self.ads.values().filter(|a| a.watch == w.id && a.fits) {
+            today += u32::from(when::day(a.t) == day);
+            hits += u32::from(a.score >= OK && !a.gone && a.status != "hidden");
+        }
+        let market = m.overview(self.category(w)).map(|(n, median, low, high, all)| json!({"n": n, "median": median, "low": low, "high": high, "hist": hist(&all)}));
+        json!({
+            "id": w.id, "name": w.name, "query": w.query, "active": w.active, "must": w.must, "not": w.not, "price_min": w.price_min, "price_max": w.price_max,
+            "radius_km": w.radius_km, "shipping": w.shipping, "defects": w.defects, "commercial": w.commercial, "level": w.level,
+            "category": w.category.map(|c| json!({"id": c, "name": category_name(c)})), "categories": shelves, "every_s": w.every, "last_scan": w.last,
+            "next_scan": w.active.then_some(w.next), "learning": m.samples.len() < LEARNED, "error": null, "market": market, "today": today, "hits": hits,
+            "created": w.created,
+        })
+    }
+
+    pub fn view(&self) -> Value {
+        let now = when::now();
+        let next = self.watches.iter().filter(|w| w.active).map(|w| w.next).min();
+        let (state, line) = match self.blocked_until.filter(|b| *b > now) {
+            Some(_) if self.refusals >= 3 => ("blocked", "Kleinanzeigen lässt gerade nichts durch. Ich warte."),
+            Some(_) => ("slow", "Kleinanzeigen bremst. Ich mache eine Pause."),
+            None if self.offline => ("offline", "Keine Verbindung zu Kleinanzeigen."),
+            None if next.is_none() => ("idle", "Keine aktive Suche."),
+            None => ("ok", "Alles läuft."),
+        };
+        let day = when::day(now);
+        let scans = if self.scans.0 == day { self.scans.1 } else { 0 };
+        let ads = self.ads.values().filter(|a| when::day(a.seen) == day).count();
+        json!({
+            "now": now, "rev": self.rev,
+            "status": {"state": state, "line": line, "last_scan": self.last_scan, "next_scan": next, "scans_today": scans, "ads_today": ads,
+                "blocked_until": self.blocked_until.filter(|b| *b > now)},
+            "settings": self.settings, "watches": self.watches.iter().map(|w| self.watch_view(w)).collect::<Vec<_>>(),
+        })
+    }
+}
+
+/// None: does not belong here. Otherwise 1, or less while a word may still stand in the part of the text we have not read.
+fn fits(w: &Watch, a: &Ad, km: Option<u32>, main: Option<u32>) -> Option<f64> {
+    let other = a.wanted || words::wanted(&a.title) || words::swap_or_rent(&a.title) || (words::accessory(&a.title, &w.query).is_some() || words::part_for(&a.text, &w.query));
+    if other || (!w.defects && a.broken()) || (!w.commercial && a.seller.as_ref().is_some_and(|s| s.commercial)) {
+        return None;
+    }
+    if a.price.is_some_and(|p| w.price_max.is_some_and(|m| p > m) || w.price_min.is_some_and(|m| p < m)) {
+        return None;
+    }
+    let shelf = |c: u32| c == a.category || a.category == GIVEAWAY;
+    if w.category.is_some_and(|c| !shelf(c)) {
+        return None;
+    }
+    let far = w.radius_km.zip(km).is_some_and(|(max, km)| km > max);
+    if far && !(w.shipping && a.shipping) {
+        return None;
+    }
+    let all = words::tokens(&format!("{} {}", a.title, a.text));
+    let glued = all.concat();
+    // several words forbid only when all of them are there
+    if w.not.iter().map(|n| words::tokens(n)).any(|n| !n.is_empty() && n.iter().all(|x| all.contains(x))) {
+        return None;
+    }
+    let screen = worth::is_screen(a.category, &w.query);
+    let inches = words::inches(&a.title, screen);
+    // another size or storage said openly needs no second look
+    let differs = |mine: Option<u32>, theirs: Option<u32>| mine.zip(theirs).is_some_and(|(m, t)| m != t);
+    if differs(words::inches(&w.query, screen), inches) || differs(words::storage(&w.query), words::storage(&a.title)) {
+        return None;
+    }
+    let at_home = main.is_none_or(shelf);
+    let there = |word: &str| {
+        words::says(&all, &glued, word) || word.parse().is_ok_and(|n: u32| inches == Some(n)) || words::synonyms(word).iter().any(|s| words::says(&all, &glued, s))
+    };
+    // "Fernseher" on the television shelf needs no such word in the ad
+    let given = |q: &str| main == Some(a.category) && !words::synonyms(q).is_empty();
+    let query = words::tokens(&w.query);
+    let asked = query.iter().filter(|q| !matches!(q.as_str(), "zoll" | "gb" | "und" | "mit" | "fuer") && !given(q));
+    let missing = asked.filter(|q| !there(q)).count() + w.must.iter().filter(|m| !there(m)).count();
+    if missing > 0 && a.checked.is_some() {
+        return None;
+    }
+    Some(if at_home { 1.0 } else { 0.7 } * if missing > 0 { 0.75 } else { 1.0 })
+}
+
+/// The commonest categories with their names, most ads first.
+pub fn shelves(all: impl Iterator<Item = u32>) -> Vec<Value> {
+    let mut n: HashMap<u32, usize> = HashMap::new();
+    for c in all {
+        *n.entry(c).or_default() += 1;
+    }
+    let mut n: Vec<(u32, usize)> = n.into_iter().collect();
+    n.sort_by_key(|x| (std::cmp::Reverse(x.1), x.0));
+    n.iter().take(6).map(|(c, n)| json!({"id": c, "name": category_name(*c), "n": n})).collect()
+}
+
+/// Up to 14 even steps from the cheapest to the 95 % mark.
+pub fn hist(sorted: &[u32]) -> Vec<Value> {
+    let (Some(first), Some(top)) = (sorted.first(), sorted.get(sorted.len().saturating_sub(1) * 95 / 100)) else { return vec![] };
+    let steps = [1, 2, 5, 10, 20, 25, 50, 100, 200, 250, 500, 1000, 2000, 5000, 10_000];
+    let step = steps.into_iter().find(|s| (top - first) / s < 13).unwrap_or(100_000);
+    let from = first / step;
+    (from..=top / step).map(|i| {
+        let (a, b) = (i * step, (i + 1) * step);
+        json!({"from": a, "to": b, "n": sorted.iter().filter(|p| (a..b).contains(p)).count()})
+    }).collect()
+}
+
+pub fn category_name(c: u32) -> String {
+    include_str!("../assets/categories.txt").lines().filter_map(|l| l.split_once(' ')).find(|(id, _)| id.parse() == Ok(c)).map_or_else(|| format!("Kategorie {c}"), |(_, n)| n.into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn found(id: u64, title: &str, price: u32) -> site::Found {
+        site::Found {
+            id, path: format!("/s-anzeige/x/{id}-175-1"), category: 175, title: title.into(), text: "Läuft einwandfrei, wegen Umzug abzugeben".into(),
+            price: site::Price { euro: Some(price), vb: true, free: false }, plz: "10115".into(), t: Some(when::now()),
+            image: Some("https://img.kleinanzeigen.de/x".into()), ..Default::default()
+        }
+    }
+
+    #[test]
+    fn from_page_to_verdict_and_back_from_disk() {
+        let dir = std::env::temp_dir().join(format!("magpie-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let mut s = State::load(dir.clone()).unwrap();
+        s.settings.plz = "10117".into();
+        let id = s.add_watch(Watch { query: "fernseher 55".into(), name: "TV".into(), radius_km: Some(50), ..Watch::default() });
+        let mut page: Vec<_> = (0..30).map(|i| found(100 + i, "Samsung Fernseher 55 Zoll", 300 + i as u32 * 4)).collect();
+        page.push(found(1, "Samsung Smart TV 55 Zoll", 130));
+        page.push(found(2, "Samsung Fernseher 55 Zoll defekt", 40));
+        page.push(found(3, "Wandhalterung für Fernseher 55 Zoll", 10));
+        page.push(found(4, "Samsung Fernseher 32 Zoll", 40));
+        s.take(id, page, false);
+        let grade = |s: &State, ad| s.ads[&(id, ad)].grade();
+        assert_eq!(["krass", "normal", "normal", "normal", "normal"], [1, 2, 3, 4, 110].map(|a| grade(&s, a)), "{}", s.ads[&(id, 1)].score);
+        // the price of one drops
+        assert_eq!(s.take(id, vec![found(110, "Samsung Fernseher 55 Zoll", 150)], false), [110]);
+        assert_eq!((grade(&s, 110), s.ads[&(id, 110)].old_price), ("krass", Some(340)));
+        assert!(s.take(id, vec![found(110, "Samsung Fernseher 55 Zoll", 150)], false).is_empty());
+        s.settings.name = "Alex".into();
+        s.save();
+        drop(s);
+        let s = State::load(dir.clone()).unwrap();
+        assert_eq!((s.ads.len(), s.settings.name.as_str(), grade(&s, 110)), (34, "Alex", "krass"));
+        assert_eq!(s.deals(None, "deals", 9)["deals"].as_array().unwrap().len(), 2);
+        fs::remove_dir_all(dir).unwrap();
+    }
+}

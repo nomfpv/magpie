@@ -1,0 +1,164 @@
+17 Familie, Kind & Baby
+18 Weiteres Familie, Kind & Baby
+19 Baby- & Kinderschuhe
+20 Kindermöbel
+21 Babyschalen & Kindersitze
+22 Baby- & Kinderkleidung
+23 Spielzeug
+25 Kinderwagen & Buggys
+73 Musik, Filme & Bücher
+74 Musikinstrumente
+75 Weitere Musik, Filme & Bücher
+76 Bücher & Zeitschriften
+77 Fachbücher, Schule & Studium
+78 Musik & CDs
+79 Film & DVD
+80 Haus & Garten
+81 Schlafzimmer
+82 Lampen & Licht
+84 Heimwerken
+86 Küche & Esszimmer
+87 Weiteres Haus & Garten
+88 Wohnzimmer
+89 Gartenzubehör & Pflanzen
+90 Heimtextilien
+91 Badezimmer
+93 Büro
+102 Jobs
+105 Kundenservice & Call Center
+107 Mini- & Nebenjobs
+109 Weitere Jobs
+110 Gastronomie & Tourismus
+111 Bau, Handwerk & Produktion
+114 Büroarbeit & Verwaltung
+117 Vertrieb, Einkauf & Verkauf
+118 Ausbildung
+123 Sozialer Sektor & Pflege
+125 Praktika
+130 Haustiere
+132 Kleintiere
+133 Tierbetreuung & Training
+134 Hunde
+135 Nutztiere
+136 Katzen
+138 Fische
+139 Pferde
+153 Mode & Beauty
+154 Damenbekleidung
+155 Weiteres Mode & Beauty
+156 Taschen & Accessoires
+157 Uhren & Schmuck
+158 Herrenschuhe
+159 Damenschuhe
+160 Herrenbekleidung
+161 Elektronik
+168 Weitere Elektronik
+172 Audio & Hifi
+173 Smartphones
+175 TV & Video
+176 Haushaltsgeräte
+185 Freizeit, Hobby & Nachbarschaft
+187 Freizeitaktivitäten
+189 Verloren & Gefunden
+191 Künstler/-in & Musiker/-in
+192 Verschenken
+195 Immobilien
+196 Eigentumswohnungen
+197 Garagen & Stellplätze
+198 Weitere Immobilien
+199 Auf Zeit & WG
+203 Mietwohnungen
+205 Häuser zur Miete
+207 Grundstücke & Gärten
+208 Häuser zum Kauf
+210 Auto, Rad & Boot
+211 Boote & Bootszubehör
+216 Autos
+217 Fahrräder & Zubehör
+220 Wohnwagen & -mobile
+223 Autoteile & Reifen
+224 Beauty & Gesundheit
+225 PC-Zubehör & Software
+226 Dienstleistungen Elektronik
+227 Videospiele
+228 PCs
+230 Sport & Camping
+231 Eintrittskarten & Tickets
+232 Esoterik & Spirituelles
+233 Reise & Eventservices
+234 Sammeln
+235 Unterricht & Kurse
+236 Altenpflege
+237 Babysitter/-in & Kinderbetreuung
+238 Umzug & Transport
+239 Dienstleistungen Haus & Garten
+240 Kunst & Antiquitäten
+241 Weiteres Auto, Rad & Boot
+242 Weiteres Freizeit, Hobby & Nachbarschaft
+243 Vögel
+245 Foto
+246 Dekoration
+247 Transport, Logistik & Verkehr
+248 Essen & Trinken
+249 Modellbau
+250 Trödel
+251 Theater & Musical
+252 Kinder
+254 Comedy & Kabarett
+255 Konzerte
+256 Weitere Eintrittskarten & Tickets
+257 Sport
+258 Baby-Ausstattung & Pflege
+260 Computerkurse
+261 Sportkurse
+262 Musik & Gesang
+263 Kochen & Backen
+264 Kunst & Gestaltung
+265 Esoterik & Spirituelles
+266 Weiterbildung
+267 Tanzkurse
+268 Nachhilfe
+269 Beauty & Gesundheit
+270 Weitere Unterricht & Kurse
+271 Sprachkurse
+272 Verschenken & Tauschen
+273 Tauschen
+274 Verleihen
+275 Ferien- & Auslandsimmobilien
+276 Nutzfahrzeuge & Anhänger
+277 Gewerbeimmobilien
+278 Laptops & Notebooks
+279 Konsolen
+280 Reparaturen & Dienstleistungen
+281 Büro & Schreibwaren
+282 Handarbeit, Basteln & Kunsthandwerk
+283 Vermisste Tiere
+284 Comics
+285 Tablets & Reader
+286 Bahn & ÖPNV
+287 Gutscheine
+288 Altenpflege
+289 Auto, Rad & Boot
+290 Babysitter/-in & Kinderbetreuung
+291 Haus & Garten
+292 Künstler/-in & Musiker/-in
+293 Elektronik
+294 Reise & Event
+295 Tierbetreuung & Training
+296 Umzug & Transport
+297 Dienstleistungen
+298 Weitere Dienstleistungen
+305 Motorräder & Motorroller
+306 Motorradteile & Zubehör
+313 Zubehör
+400 Nachbarschaftshilfe
+401 Nachbarschaftshilfe
+402 Container
+403 Neubauprojekte
+405 Wearables
+406 Wearables Zubehör
+407 Telefone & Fax
+408 Kommunikation & Funk
+409 Smartphone Zubehör
+503 Kinderwagen-Zubehör
+526 Schulbedarf

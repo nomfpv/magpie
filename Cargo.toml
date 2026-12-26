@@ -1,0 +1,22 @@
+[package]
+name = "magpie"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+description = "watches kleinanzeigen for you and only calls when something shiny turns up"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tiny_http = "0.12"
+ureq = { version = "3", features = ["json"] }
+
+# quick to build while working on it, small on the server
+[profile.dev]
+debug = "line-tables-only"
+[profile.release]
+opt-level = "s"
+lto = "thin"
+codegen-units = 4
+panic = "abort"
+strip = true

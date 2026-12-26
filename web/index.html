@@ -1,0 +1,191 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#07080a">
+<meta name="referrer" content="same-origin">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<title>magpie</title>
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icon-180.png">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="preload" href="mono-medium.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="app.css">
+<script type="module" src="app.js"></script>
+</head>
+<body>
+<div class="app" id="app" data-view="all">
+
+  <nav class="side panel" aria-label="Navigation">
+    <a class="brand" href="#/"><img src="icon.svg" alt="" width="26" height="26"><span>magpie</span></a>
+    <button type="button" class="btn new" data-act="new"><i data-icon="plus"></i><span>Neue Suche</span><kbd>n</kbd></button>
+    <ul class="navlist fixed">
+      <li><a href="#/" data-nav="all"><i data-icon="layers"></i><span>Alle Deals</span><span class="count" id="count-all"></span></a></li>
+      <li><a href="#/saved" data-nav="saved"><i data-icon="bookmark"></i><span>Gemerkt</span></a></li>
+    </ul>
+    <h2 class="side-title">Suchen</h2>
+    <ul class="navlist watches" id="watches"></ul>
+    <ul class="navlist fixed foot">
+      <li><a href="#/settings" data-nav="settings"><i data-icon="sliders"></i><span>Einstellungen</span></a></li>
+    </ul>
+  </nav>
+
+  <main class="main panel">
+    <div class="view-list" id="view-list">
+      <header class="head">
+        <div class="head-row">
+          <h1 id="title">Alle Deals</h1>
+          <div class="head-actions" id="watch-actions" hidden>
+            <button type="button" class="iconbtn" data-act="scan" aria-label="Jetzt nachsehen" title="Jetzt nachsehen"><i data-icon="refresh"></i></button>
+            <button type="button" class="iconbtn" data-act="pause" id="pausebtn" aria-label="Pausieren"></button>
+            <button type="button" class="iconbtn" data-act="edit" aria-label="Suche bearbeiten" title="Suche bearbeiten"><i data-icon="pencil"></i></button>
+          </div>
+        </div>
+        <section class="market" id="market" aria-label="Markt" hidden></section>
+        <div class="head-tools" id="tools">
+          <div class="seg" id="scope" role="group" aria-label="Was anzeigen">
+            <button type="button" data-scope="deals" aria-pressed="true">Deals</button>
+            <button type="button" data-scope="all" aria-pressed="false">Alle Anzeigen</button>
+          </div>
+          <div class="seg" id="order" role="group" aria-label="Reihenfolge">
+            <button type="button" data-order="new" aria-pressed="true">Neueste</button>
+            <button type="button" data-order="best" aria-pressed="false">Beste</button>
+          </div>
+          <label class="filter"><i data-icon="search"></i><span class="sr">Liste filtern</span><input id="filter" type="search" placeholder="Filtern" autocomplete="off" spellcheck="false"><kbd>/</kbd></label>
+        </div>
+      </header>
+      <div class="scrollwrap">
+        <button type="button" class="pill" id="newpill" hidden></button>
+        <div class="scroll" id="scroll">
+          <ul class="deals" id="list" aria-label="Deals"></ul>
+          <div id="empty"></div>
+        </div>
+      </div>
+    </div>
+
+    <div class="view-settings scroll" id="view-settings" hidden>
+      <form id="settings" class="form" novalidate>
+        <h1>Einstellungen</h1>
+        <fieldset>
+          <legend>Wo du suchst</legend>
+          <div class="pair">
+            <label>PLZ<input name="plz" inputmode="numeric" maxlength="5" autocomplete="postal-code" class="num"></label>
+            <label>Umkreis in km<input name="radius_km" type="number" inputmode="numeric" min="1" max="500" placeholder="ganz Deutschland" class="num"></label>
+          </div>
+        </fieldset>
+        <fieldset>
+          <legend>Deine Nachrichten</legend>
+          <label>Dein Name<input name="name" autocomplete="given-name"></label>
+          <label>Wann du abholen kannst<input name="pickup" placeholder="heute oder morgen"></label>
+        </fieldset>
+        <fieldset>
+          <legend>Benachrichtigungen</legend>
+          <label class="switch"><input type="checkbox" name="push"><span>Push an</span></label>
+          <label class="switch"><input type="checkbox" name="quiet"><span>Ruhezeit</span></label>
+          <div class="pair" id="quiet-times">
+            <label>Von (Uhr)<input name="from" type="number" inputmode="numeric" min="0" max="23" class="num"></label>
+            <label>Bis (Uhr)<input name="to" type="number" inputmode="numeric" min="0" max="23" class="num"></label>
+          </div>
+          <div><button type="button" class="btn" data-act="test"><i data-icon="bell"></i><span>Test senden</span></button></div>
+          <p class="note" id="test-result" aria-live="polite"></p>
+        </fieldset>
+        <p class="formerr" id="settings-err" role="alert"></p>
+        <button type="submit" class="btn primary">Speichern</button>
+      </form>
+    </div>
+
+    <div class="view-first scroll" id="view-first" hidden>
+      <form id="first" class="first">
+        <img src="icon.svg" alt="" width="56" height="56">
+        <h1>Wonach soll magpie Ausschau halten?</h1>
+        <p>Es vergleicht jede neue Anzeige mit ähnlichen und meldet sich nur, wenn sich der Preis wirklich lohnt.</p>
+        <div class="first-row">
+          <label class="sr" for="first-q">Suchbegriff</label>
+          <input id="first-q" name="q" placeholder="Fernseher 55 oled" autocomplete="off" enterkeyhint="go" required>
+          <button type="submit" class="btn primary">Suche starten</button>
+        </div>
+        <p class="formerr" id="first-err" role="alert"></p>
+        <div class="examples" aria-label="Beispiele">
+          <button type="button" class="chip" data-example="rennrad 56">rennrad 56</button>
+          <button type="button" class="chip" data-example="thinkpad x1">thinkpad x1</button>
+          <button type="button" class="chip" data-example="kallax regal">kallax regal</button>
+          <button type="button" class="chip" data-example="sony a7 iii">sony a7 iii</button>
+        </div>
+      </form>
+    </div>
+  </main>
+
+  <aside class="insp panel" id="insp" aria-label="Ausgewählter Deal"></aside>
+
+  <footer class="status panel" id="status">
+    <span class="st-state" aria-live="polite"><span class="dot" id="st-dot"></span><span id="st-line">Verbinde …</span></span>
+    <span class="st-meta"><span id="st-last"></span><span id="st-next"></span><span id="st-ads"></span></span>
+  </footer>
+
+  <nav class="tabs" aria-label="Bereiche">
+    <a href="#/" data-nav="all"><i data-icon="layers"></i><span>Deals</span></a>
+    <a href="#/searches" data-nav="searches"><i data-icon="search"></i><span>Suchen</span></a>
+    <button type="button" data-act="new"><i data-icon="plus"></i><span>Neu</span></button>
+    <a href="#/saved" data-nav="saved"><i data-icon="bookmark"></i><span>Gemerkt</span></a>
+    <a href="#/settings" data-nav="settings"><i data-icon="sliders"></i><span>Mehr</span></a>
+  </nav>
+</div>
+
+<dialog id="dlg" aria-labelledby="dlg-title">
+  <form id="watchform" class="form" novalidate>
+    <div class="dlg-head">
+      <h2 id="dlg-title">Neue Suche</h2>
+      <button type="button" class="iconbtn" data-act="close" aria-label="Schließen"><i data-icon="x"></i></button>
+    </div>
+    <div class="dlg-body">
+      <label class="sr" for="q">Wonach suchst du?</label>
+      <input id="q" name="query" class="big" placeholder="Fernseher 55 oled" autocomplete="off" enterkeyhint="go">
+      <section id="preview" class="preview" aria-live="polite"></section>
+
+      <details id="more">
+        <summary><i data-icon="chevron"></i>Mehr Regeln</summary>
+        <div class="rules">
+          <label>Name der Suche<input name="name" placeholder="wie der Suchbegriff"></label>
+          <div class="field"><label for="must">Muss vorkommen</label><div class="chips" data-chips="must"><input id="must" placeholder="Wort, dann Enter" autocomplete="off"></div></div>
+          <div class="field"><label for="not">Darf nicht vorkommen</label><div class="chips" data-chips="not"><input id="not" placeholder="z. B. defekt" autocomplete="off"></div></div>
+          <div class="pair">
+            <label>Preis ab (€)<input name="price_min" type="number" inputmode="numeric" min="0" class="num"></label>
+            <label>Preis bis (€)<input name="price_max" type="number" inputmode="numeric" min="0" class="num"></label>
+          </div>
+          <div class="pair bottom">
+            <label>Umkreis in km<input name="radius_km" type="number" inputmode="numeric" min="1" max="500" class="num"></label>
+            <label class="switch"><input type="checkbox" name="everywhere"><span>Ganz Deutschland</span></label>
+          </div>
+          <div class="switches">
+            <label class="switch"><input type="checkbox" name="shipping" checked><span>Versand ist okay</span></label>
+            <label class="switch"><input type="checkbox" name="defects"><span>Defektes ist okay</span></label>
+            <label class="switch"><input type="checkbox" name="commercial" checked><span>Händler sind okay</span></label>
+          </div>
+          <fieldset class="levels">
+            <legend>Wann soll dein Handy klingeln?</legend>
+            <label><input type="radio" name="level" value="krass"><b>Nur krasse</b><small>Weit unter Marktpreis.</small></label>
+            <label><input type="radio" name="level" value="gut" checked><b>Gute</b><small>Klar günstiger als üblich.</small></label>
+            <label><input type="radio" name="level" value="alles"><b>Alles Passende</b><small>Jede Anzeige nach deinen Regeln.</small></label>
+          </fieldset>
+          <label class="switch" id="active-row"><input type="checkbox" name="active" checked><span>Suche läuft</span></label>
+        </div>
+      </details>
+      <p class="formerr" id="dlg-err" role="alert"></p>
+    </div>
+    <div class="dlg-foot">
+      <div class="del" id="del">
+        <button type="button" class="btn quiet" data-act="del">Löschen</button>
+        <span class="confirm" hidden><span>Suche und ihre Deals löschen?</span><button type="button" class="btn danger" data-act="del-yes">Ja, löschen</button><button type="button" class="btn quiet" data-act="del-no">Behalten</button></span>
+      </div>
+      <button type="submit" class="btn primary" id="dlg-save">Suche starten</button>
+    </div>
+  </form>
+</dialog>
+
+<div class="toast" id="toast" role="status" hidden></div>
+</body>
+</html>

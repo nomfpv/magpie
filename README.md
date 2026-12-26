@@ -24,7 +24,7 @@
 - A few words are enough; the usual price and some examples show up while you type
 - If you like: price, radius, shipping, words that must or must not be there, a category, broken things too, no shops
 - As many searches as you want, each with its own idea of what is worth a call: *Alles Passende*, *Gute* or *Nur krasse*
-- Looks under other names as well ("PS5" is a PlayStation 5, a "Couch" is a sofa), and through the whole category
+- Looks under other names as well ("PS5" is a PlayStation 5, a "Couch" is a sofa, a "Pedelec" is an e-bike), and through the whole category
 - Asks for wrong spellings, too. The site finds only what is written, so nobody else sees the "Fehrnseher" or the "Playstaion 5"
 - Goes through all cheap ads several times a day, because a price that fell stands nowhere at the top
 - Looks again at good ones that were reserved, and tells you when they are free again
@@ -59,6 +59,7 @@
 
 - Reads the text and sees the photos of each deal before you are told: a projector screen is no TV, and that line on the panel is a crack
 - Says in a sentence what the thing is and whether it is worth it, and what to ask the seller
+- Knows what matters to you, if you write it down: "no burn-in", "low step, for someone of 1.80 m"
 - Only what is certain takes an ad off the list, and then it is found under *Aussortiert*
 - You pick who looks: Mistral 5 Flash, Haiku 5.5, Sonnet 5.6 or nobody. It runs for a few seconds per deal and is gone again (see [below](#a-second-look))
 
@@ -111,7 +112,7 @@
 | **the site** | reads public pages only, at least 3.5 seconds apart, says who it is, and waits when the site asks it to |
 | **your account** | not needed for searching. for sending you log in yourself, magpie never sees the password |
 | **your messages** | none goes out without your press. one ad at a time, eight an hour at most |
-| **your data** | stays in one folder on your machine. only if you set up a second look, Mistral or Anthropic gets the ads, without anything about you or the seller's name |
+| **your data** | stays in one folder on your machine. only if you set up a second look, Mistral or Anthropic gets the ads and what you wrote down as important, without your name or the seller's |
 
 Kleinanzeigen does not allow automated access in its terms, so using magpie is your own decision. Sending from a program can cost
 you the account.

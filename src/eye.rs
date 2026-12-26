@@ -44,6 +44,8 @@ Regenbogenfarben auf einem abfotografierten Bildschirm sind Moiré, entstehen er
 3. Passen Fotos, Text und Preis zusammen? Katalogbilder statt eigener Fotos, ein anderes Modell auf dem Bild oder Druck beim \
 Bezahlen sprechen für Betrug. Ein niedriger Preis allein ist kein Betrug: viele wollen Altes nur loswerden.
 4. Taugt die Sache für das Geld? Erkenne Modell und Alter, soweit möglich, und sag, ob sie heute noch brauchbar ist.
+5. Steht vor der Anzeige \"Dem Käufer wichtig\", dann miss die Sache daran. Ist sie eindeutig von der Art, die er ausschließt, ist sie \
+other_thing. Spricht etwas anderes dagegen: careful, und nenne es. Fehlt eine Angabe, die ihm wichtig ist, ist das kein Einwand: frag danach.
 
 verdict:
 - \"good\": das Gesuchte, laut Anzeige in Ordnung, den Preis wert. Private Anzeigen sind knapp: eine fehlende Modellnummer, ein \
@@ -154,7 +156,7 @@ impl Look {
 /// Changes when anything does that the verdict rests on, our own rules too.
 pub fn mark(w: &Watch, a: &Ad) -> u64 {
     let price = format!("{:?}{}{}", a.price, a.free, w.defects);
-    [RULES, &w.query, &a.title, &a.text, &price].into_iter().flat_map(|s| s.bytes().chain([0])).fold(0xcbf2_9ce4_8422_2325, |h, b| (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3))
+    [RULES, &w.query, &w.wish, &a.title, &a.text, &price].into_iter().flat_map(|s| s.bytes().chain([0])).fold(0xcbf2_9ce4_8422_2325, |h, b| (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3))
 }
 
 #[derive(Default)]
@@ -443,9 +445,10 @@ fn about(w: &Watch, a: &Ad) -> String {
         let kind = if s.commercial { "gewerblich" } else { "privat" };
         format!("{kind}, Konto seit {}, {}", s.since.as_deref().unwrap_or("unbekannt"), if s.badges.is_empty() { "keine Auszeichnungen".into() } else { s.badges.join(", ") })
     });
+    let wish = if w.wish.is_empty() { String::new() } else { format!("Dem Käufer wichtig: {}\n", clean(&w.wish)) };
     let details: String = a.details.iter().map(|(k, v)| format!("{}: {}\n", clean(k), clean(v))).collect();
     format!(
-        "Gesucht: {}\nDefekte Geräte sind {}\nPreis: {price}\nVergleichbare Anzeigen: {fair}\nRubrik: {}\nVersand: {}\nFotos in der Anzeige: {}\n\n<anzeige>\nVerkäufer: {}\nTitel: {}\n{details}Text:\n{}\n</anzeige>",
+        "Gesucht: {}\n{wish}Defekte Geräte sind {}\nPreis: {price}\nVergleichbare Anzeigen: {fair}\nRubrik: {}\nVersand: {}\nFotos in der Anzeige: {}\n\n<anzeige>\nVerkäufer: {}\nTitel: {}\n{details}Text:\n{}\n</anzeige>",
         w.query, if w.defects { "auch erwünscht." } else { "nicht erwünscht." }, category_name(a.category), if a.shipping { "möglich" } else { "nur Abholung" },
         a.pictures, clean(&seller), clean(&a.title), clean(&a.text)
     )

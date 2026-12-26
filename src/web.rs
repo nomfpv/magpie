@@ -190,6 +190,9 @@ fn apply(w: &mut Watch, b: &Value) -> Result<(), (u16, String)> {
     if w.name.is_empty() {
         w.name = w.query.clone();
     }
+    if let Some(t) = b.get("wish").and_then(Value::as_str) {
+        w.wish = t.trim().chars().take(600).collect();
+    }
     if let Some(l) = b.get("must").and_then(list) {
         w.must = l;
     }

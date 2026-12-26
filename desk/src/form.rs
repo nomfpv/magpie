@@ -26,6 +26,7 @@ pub struct Search {
     name: Entity<InputState>,
     must: Entity<InputState>,
     not: Entity<InputState>,
+    wish: Entity<InputState>,
     least: Entity<InputState>,
     most: Entity<InputState>,
     radius: Entity<InputState>,
@@ -79,6 +80,7 @@ impl Search {
             name: field("wie die Suche heißen soll", w.name.clone(), window, cx),
             must: field("oled, 4k", w.must.join(", "), window, cx),
             not: field("defekt, bastler", w.not.join(", "), window, cx),
+            wish: field("tiefer Einstieg, für 1,80 m, kein Mountainbike", w.wish.clone(), window, cx),
             least: field("egal", number(w.price_min), window, cx),
             most: field("egal", number(w.price_max), window, cx),
             radius: field("50", number(radius), window, cx),
@@ -161,7 +163,7 @@ impl Search {
             "price_min": least, "price_max": most,
             "radius_km": if self.everywhere { None } else { whole(&self.radius, "Der Umkreis")? },
             "shipping": self.shipping, "defects": self.defects, "commercial": self.commercial,
-            "level": self.level, "category": self.category,
+            "level": self.level, "category": self.category, "wish": text(&self.wish),
         });
         let name = text(&self.name);
         if !name.is_empty() {
@@ -325,6 +327,7 @@ impl Render for Search {
                 .into_any_element(),
             div().flex().flex_wrap().gap(px(12.)).child(labelled("Preis ab", &self.least)).child(labelled("Preis bis", &self.most)).when(!self.everywhere, |b| b.child(labelled("Umkreis in km", &self.radius))).into_any_element(),
             div().flex().flex_wrap().gap(px(12.)).child(labelled("Muss vorkommen, mit Komma getrennt", &self.must)).child(labelled("Darf nicht vorkommen", &self.not)).into_any_element(),
+            labelled("Was dir wichtig ist, die KI liest es mit", &self.wish).into_any_element(),
             labelled("Name", &self.name).into_any_element(),
             div()
                 .flex()

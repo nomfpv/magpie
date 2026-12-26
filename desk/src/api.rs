@@ -80,6 +80,7 @@ pub struct Watch {
     pub defects: bool,
     pub commercial: bool,
     pub level: String,
+    pub wish: String,
     pub category: Option<Category>,
     pub categories: Vec<Category>,
     pub every_s: i64,

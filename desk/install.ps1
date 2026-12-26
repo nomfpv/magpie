@@ -11,7 +11,11 @@ $folder = Join-Path $env:LOCALAPPDATA 'Programs\magpie'
 $exe = Join-Path $folder 'magpie-desk.exe'
 New-Item -ItemType Directory -Force $folder | Out-Null
 Get-Process magpie-desk -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $exe } | Stop-Process -Force -PassThru | Wait-Process
-Copy-Item "$here\target\release\magpie-desk.exe" $exe -Force
+# Windows may hold on to the file for a moment after the app has ended
+foreach ($try in 1..20) {
+    try { Copy-Item "$here\target\release\magpie-desk.exe" $exe -Force; break }
+    catch { if ($try -eq 20) { throw }; Start-Sleep -Milliseconds 500 }
+}
 
 $link = (New-Object -ComObject WScript.Shell).CreateShortcut((Join-Path ([Environment]::GetFolderPath('Programs')) 'magpie.lnk'))
 $link.TargetPath = $exe

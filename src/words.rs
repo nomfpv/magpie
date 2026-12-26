@@ -11,7 +11,15 @@ pub fn tokens(s: &str) -> Vec<String> {
             'ü' => w.push_str("ue"),
             'ß' => w.push_str("ss"),
             c if c.is_alphanumeric() => w.push(c),
-            _ if !w.is_empty() => out.push(std::mem::take(&mut w)),
+            _ if !w.is_empty() => {
+                // "E-Bike", "e Bike" and "Elektro-Fahrrad" are one word; a lone "e" would fit everything
+                let electric = matches!(w.as_str(), "bike" | "bikes" | "rad" | "fahrrad" | "raeder" | "fahrraeder") && out.last().is_some_and(|l: &String| l == "e" || l == "elektro");
+                if electric {
+                    out.pop();
+                    w = "ebike".into();
+                }
+                out.push(std::mem::take(&mut w));
+            }
             _ => {}
         }
     }
@@ -288,6 +296,37 @@ const PARTS: &[&str] = &["huelle", "huellen", "case", "cover", "schutzhuelle", "
 ];
 const WITH: &[&str] = &["m", "inkl", "inklusive", "incl", "mit", "samt", "plus", "und", "nebst", "zzgl", "ohne", "integriertem", "ink", "viel", "viele", "vielen", "neuer", "neuem"];
 
+/// What is taken out of a television and sold alone.
+const TV_PARTS: &[&str] = &["platine", "lautsprecherset", "modul", "rueckwand", "board"];
+/// What belongs on a bicycle, or carries one.
+const BIKE_PARTS: &[&str] = &["fahrradtraeger", "hecktraeger", "heckklappentraeger", "kupplungstraeger", "anhaengerkupplung", "fahrradlampe", "fahrradschloss", "fahrradhelm", "fahrradanhaenger", "bedienteil", "display"];
+/// Only a whole bicycle has these.
+const BIKE: &[&str] = &["rh", "gang", "tiefeinsteiger", "nabenschaltung", "damen", "herren", "trekking", "fully", "hardtail", "mountainbike", "emtb", "mtb", "lastenrad", "elastenrad", "damenrad", "herrenrad", "trekkingrad", "citybike", "cityrad", "rahmenhoehe", "nexus", "riemen", "zahnriemen", "motor"];
+
+/// Every e-bike has a battery, and sellers like to say how big it is. Alone it is for sale when the title is about nothing else:
+/// "Bosch PowerTube 500 E-Bike Akku", but not "E-Bike Gazelle, 7-Gang, RH59, 500er Akku".
+fn battery_alone(t: &[String], i: usize) -> bool {
+    let whole = |w: &String| BIKE.contains(&w.as_str()) || w.strip_prefix("rh").or(w.strip_suffix("km")).or(w.strip_suffix("gang")).is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
+    let pack = |w: &String| ["powerpack", "powertube", "rahmenakku", "ladegeraet"].iter().any(|p| w.starts_with(p));
+    if t.iter().any(pack) {
+        return true;
+    }
+    !t.iter().any(whole) && (i == 0 || electric(&t[i - 1]) || t.get(i + 1).is_some_and(|w| electric(w)) && !t[..i].iter().any(|w| electric(w)) || !t.iter().any(|w| electric(w)) || t.iter().any(|w| w == "volt" || w.strip_suffix('v').is_some_and(|n| n.parse::<u32>().is_ok())))
+}
+
+/// A part of just this kind of thing: a "board" is furniture elsewhere, a "Modul" may be the thing itself.
+fn own_part(t: &[String], i: usize, asked: &[String]) -> Option<&'static str> {
+    let (w, before) = (t[i].as_str(), i.checked_sub(1).map(|j| t[j].as_str()));
+    let ends = |list: &[&'static str]| list.iter().find(|p| w == **p || p.len() > 5 && w.ends_with(**p)).copied();
+    if asked.iter().any(|a| matches!(a.as_str(), "tv" | "smarttv" | "fernseher" | "fernsehgeraet")) {
+        if w == "lautsprecher" && t.get(i + 1).is_some_and(|n| n == "set") {
+            return Some("lautsprecherset");
+        }
+        return ends(TV_PARTS).filter(|_| before != Some("ci") && before != Some("sound"));
+    }
+    asked.iter().any(|a| electric(a) || a == "fahrrad").then(|| ends(BIKE_PARTS)).flatten()
+}
+
 /// These are sold alone as often as together with the thing: "PS5 Controller", but also "PS5 2 Controller 3 Spiele".
 const EXTRAS: &[&str] = &["controller", "gamepad", "dualsense", "headset", "spiel", "spiele", "game", "games", "laufwerk", "drive", "dock", "stift", "eingabestift", "palmrest", "tastatur", "faceplate", "faceplates", "ladestation",
     "lenkrad", "joystick", "akku", "batterie", "ram", "festplatte", "ssd", "buersten", "filter", "duese", "aufsatz", "ladeschale", "steelbook", "steering", "joycon", "ersatzfilter", "zubehoer", "behaelter", "buerste", "reinigung", "entkalker", "reiniger", "umbau", "sattel", "laufrad", "laufraeder", "laufradsatz", "reifen", "bezug", "kissen"];
@@ -307,6 +346,9 @@ fn extra(t: &[String], asked: &[String], title: &str) -> Option<&'static str> {
         if matches!(*hit, "akku" | "batterie") && i > 0 && t[..i].iter().any(|w| asked.contains(w))
             && (t.get(i + 1).is_some_and(|w| state(w) || w == "kapazitaet" || w == "zustand" || w.ends_with("sauger")) || (i > 1 && state(&t[i - 1]) && !asked.contains(&t[i - 1])))
         {
+            return None;
+        }
+        if asked.iter().any(|a| electric(a)) && (matches!(*hit, "akku" | "batterie") && !battery_alone(t, i) || *hit == "reifen" && t.iter().any(|w| w == "rh")) {
             return None;
         }
         // behind the full name of a model it is what comes along: "Dyson V10 Absolute Zubehör"
@@ -380,8 +422,18 @@ pub fn accessory(title: &str, query: &str) -> Option<&'static str> {
     if made_for(&t, &asked) {
         return Some("Zubehör");
     }
+    // "Original LG OLED Wi-Fi & Bluetooth Modul": that is how spare parts are called
+    let full = tokens(title);
+    if full.first().is_some_and(|w| w == "original") && let Some(own) = (0..full.len()).find_map(|i| own_part(&full, i, &asked)) {
+        return Some(own);
+    }
     for (i, w) in t.iter().enumerate() {
         let hit = PARTS.iter().find(|p| w == *p || (p.len() >= 5 && w.len() > p.len() && w.ends_with(*p)) || (p.len() >= 10 && near(w, p)));
+        if hit.is_none_or(|h| *h == "board")
+            && let Some(own) = own_part(&t, i, &asked).filter(|_| !comes_along(&t, i, &asked) && !t[i.saturating_sub(3)..i].iter().any(|p| WITH.contains(&p.as_str())))
+        {
+            return Some(own);
+        }
         let Some(hit) = hit else { continue };
         // a "TV Board" is furniture, a "Logicboard" is not
         if *hit == "board" && !w.starts_with("tv") && !w.starts_with("fernseh") && !(w == hit && i > 0 && matches!(t[i - 1].as_str(), "tv" | "fernseh" | "fernseher")) {
@@ -395,7 +447,9 @@ pub fn accessory(title: &str, query: &str) -> Option<&'static str> {
         if asked.iter().any(|a| a.contains(hit) || w.contains(a.as_str()) && a.len() > 4 && a.ends_with(hit)) {
             continue;
         }
-        if !t[i.saturating_sub(3)..i].iter().any(|p| WITH.contains(&p.as_str())) {
+        // a television "auf Standfuß" or "im Originalkarton" is there with it
+        let on = |p: &String| p == "auf" && hit.starts_with("standf") || p == "im" && (hit.ends_with("karton") || hit.ends_with("verpackung"));
+        if !t[i.saturating_sub(3)..i].iter().any(|p| WITH.contains(&p.as_str()) || on(p)) {
             return Some(hit);
         }
     }
@@ -456,8 +510,15 @@ pub fn says(all: &[String], glued: &str, want: &str) -> bool {
 
 /// Is a whole thing asked for, not a part?
 pub fn asks_whole(query: &str) -> bool {
-    tokens(query).iter().any(|w| WHOLE.contains(&w.as_str()))
+    tokens(query).iter().any(|w| WHOLE.contains(&w.as_str()) || electric(w))
 }
+
+/// A bicycle with a motor. Its shelf is full of others without one, so the ad has to say it.
+pub fn electric(w: &str) -> bool {
+    ELECTRIC.contains(&w)
+}
+
+const ELECTRIC: &[&str] = &["ebike", "pedelec", "elektrofahrrad", "elektrorad"];
 
 /// The seller's own spelling of `want`: "Fehrnseher", "Samsumg", "I Phone", "Playstaion5".
 /// `at_home`: it stands where such things are sold, so a short word may be off by any letter: "Dysen".
@@ -466,7 +527,8 @@ pub fn misspelt(all: &[String], want: &str, at_home: bool) -> Option<String> {
     let [w] = w.as_slice() else { return None };
     let name = w.trim_end_matches(|c: char| c.is_ascii_digit());
     let number = &w[name.len()..];
-    if name.len() < 5 {
+    // "Bike" is no slip of "Ebike"
+    if name.len() < 5 || name == "ebike" {
         return None;
     }
     all.iter().enumerate().find_map(|(i, t)| {
@@ -741,6 +803,7 @@ pub fn synonyms(w: &str) -> &'static [&'static str] {
         &["handy", "smartphone"],
         &["laptop", "notebook"],
         &["fahrrad", "rad", "bike"],
+        ELECTRIC,
         &["sofa", "couch"],
         &["grafikkarte", "gpu"],
         &["prozessor", "cpu"],
@@ -756,6 +819,22 @@ pub fn synonyms(w: &str) -> &'static [&'static str] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_bicycle_with_a_motor() {
+        let says = |ad: &str| {
+            let all = tokens(ad);
+            says(&all, &all.concat(), "e-bike") || misspelt(&all, "e-bike", true).is_some() || synonyms("ebike").iter().any(|s| super::says(&all, &all.concat(), s))
+        };
+        for ad in ["E-Bike Kalkhoff", "Ebike Damen", "KTM e bike", "Pedelec Kreidler", "Elektrofahrrad 28 Zoll", "Elektro-Fahrrad Prophete", "E-Bikes ab Lager"] {
+            assert!(says(ad), "{ad}");
+        }
+        for ad in ["Damenfahrrad 28 Zoll", "Bulls Bike, einwandfrei", "Mountain Bike", "Rennrad elegant"] {
+            assert!(!says(ad), "{ad}");
+        }
+        assert_eq!(phrasings("e-bike"), ["e-bike", "pedelec", "elektrofahrrad"]);
+        assert!(accessory("E-Bike Akku 500 Wh", "e-bike").is_some() && accessory("Kalkhoff E-Bike mit neuem Akku", "e-bike").is_none());
+    }
 
     #[test]
     fn sizes() {
@@ -808,6 +887,23 @@ mod tests {
         assert!(wanted("ICH SUCHE Playstation 5") && !wanted("PS5, ich suche nichts"));
         assert_eq!(without_denied("iPhone 12 mini (kein iPhone 15 14)", "iphone 14"), "iPhone 12 mini (");
         assert_eq!(without_denied("iPhone 14, keine Kratzer", "iphone 14"), "iPhone 14, keine Kratzer");
+    }
+
+    #[test]
+    fn parts_of_their_own_kind() {
+        for (t, q) in [("Lautsprecherset für Philips 55 OLED 805/12 als Austauschsatz", "oled fernseher"), ("Original LG OLED TV Lautsprecher Set EAB64948314 77 Zoll", "oled fernseher"), ("LG OLED77C17LB Netzteilplatine Power Supply Board 77 Zoll", "oled fernseher"),
+            ("Hauptplatine Philips OLED TV 805/12 mit allen Teilen", "oled fernseher"), ("Original Samsung T-Con Board BN96-55775A GQ65S90CAT OLED", "oled fernseher"), ("Original LG OLED Wi-Fi & Bluetooth Modul EAT65180201 77 Zoll", "oled fernseher"), ("Original LG OLED Infrarot Sensor & Joystick Board EBR8947150 77", "oled fernseher"),
+            ("Bosch Powerpack 500 Gepäckträger Akku E-Bike", "e-bike"), ("Flyer-E-Bike Akku Lithium-Ionen Akku mit Ladestandsanzeige", "e-bike"), ("E-bike Bosch Akku 36V 8,0ah 288 wh", "e-bike"), ("akku e bike", "e-bike"), ("Lithium-Ionen-Akku E-Bike • CYCLE : BA20080", "e-bike"), ("SCART auf 3×Cinch Adapter", "fernseher"), ("Bosch PowerPack 725 Wh Rahmenakku Smart System E-Bike Akku", "e-bike"),
+            ("Lupine SL NANO F für EBIKES Fahrradlampe (d7900) NEU", "e-bike"), ("ABVERKAUF AKTION Uebler X31 S 3 Fahrräder Anhängerkupplung NEU", "e-bike"), ("Shimano E-Bike Display", "e-bike")]
+        {
+            assert!(accessory(t, q).is_some(), "{t}");
+        }
+        for (t, q) in [("E-Bike Gazelle Miss Grace / 7-Gang / RH59 / 500er Akku / 4742km", "e-bike"), ("E-Bike Tiefeinsteiger weiß, 500 Wh Akku, 5-Gang Nabenschaltung", "e-bike"), ("Sparta E-Bike, 10 Jahre alt, Akku vor 3 Jahren erneuert", "e-bike"), ("Kalkhoff E-Bike gut erhalten, Akku schwach", "e-bike"), ("Hercules - Futura Sport I-8 - E-Bike - Bosch Smart System, 75Nm - 625Wh Akku - Pedelec", "e-bike"),
+            ("Cube E-Bike Acces Pro 29 Zoll 500 Akku", "e-bike"), ("CONWAY CAIRON T 600 eBike BOSCH Perform. CX Motor 625Wh Akku NEU", "e-bike"), ("ABVERKAUF Velo de Ville SEB990 SUV RH 53 cm Reifen 27,5", "e-bike"), ("E-Bike mit neuem Display", "e-bike"),
+            ("Philips OLED TV 55 Zoll auf Dreibein-Standfuß", "oled fernseher"), ("LG OLED 55 Zoll Fernseher mit CI Modul", "oled fernseher"), ("LG OLED C2 ( 48 )", "oled fernseher"), ("Solar Modul", "solar")]
+        {
+            assert_eq!(accessory(t, q), None, "{t}");
+        }
     }
 
     #[test]

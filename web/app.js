@@ -822,6 +822,7 @@ function openDialog(watch, query) {
   $('#more').open = !!watch;
   f.query.value = watch?.query ?? query ?? '';
   f.name.value = watch?.name ?? '';
+  f.wish.value = watch?.wish ?? '';
   f.price_min.value = watch?.price_min ?? '';
   f.price_max.value = watch?.price_max ?? '';
   const radius = watch ? watch.radius_km : S.data?.settings.radius_km ?? null;
@@ -912,7 +913,7 @@ form.addEventListener('submit', async e => {
     price_min: num(f.price_min.value), price_max: num(f.price_max.value),
     radius_km: f.everywhere.checked ? null : num(f.radius_km.value),
     shipping: f.shipping.checked, defects: f.defects.checked, commercial: f.commercial.checked,
-    level: f.level.value, category,
+    level: f.level.value, category, wish: f.wish.value.trim(),
   };
   const name = f.name.value.trim();
   if (name) body.name = name;

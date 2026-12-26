@@ -61,6 +61,8 @@ pub struct Watch {
     pub defects: bool,
     pub commercial: bool,
     pub level: String,
+    /// What matters beyond words and prices, for the second look.
+    pub wish: String,
     pub category: Option<u32>,
     pub created: i64,
     /// Result pages read so far to learn the prices.
@@ -83,7 +85,7 @@ impl Default for Watch {
     fn default() -> Self {
         Watch {
             id: 0, name: String::new(), query: String::new(), active: true, must: vec![], not: vec![], price_min: None, price_max: None,
-            radius_km: None, shipping: true, defects: false, commercial: true, level: "gut".into(), category: None, created: 0,
+            radius_km: None, shipping: true, defects: false, commercial: true, level: "gut".into(), wish: String::new(), category: None, created: 0,
             learned: 0, every: 0, last: None, next: 0, turn: 0, crowded: false,
         }
     }
@@ -649,7 +651,7 @@ impl State {
         let market = m.overview(self.category(w)).map(|(n, median, low, high, all)| json!({"n": n, "median": median, "low": low, "high": high, "hist": hist(&all)}));
         json!({
             "id": w.id, "name": w.name, "query": w.query, "active": w.active, "must": w.must, "not": w.not, "price_min": w.price_min, "price_max": w.price_max,
-            "radius_km": w.radius_km, "shipping": w.shipping, "defects": w.defects, "commercial": w.commercial, "level": w.level,
+            "radius_km": w.radius_km, "shipping": w.shipping, "defects": w.defects, "commercial": w.commercial, "level": w.level, "wish": w.wish,
             "category": w.category.map(|c| json!({"id": c, "name": category_name(c)})), "categories": shelves, "every_s": w.every, "last_scan": w.last,
             "next_scan": w.active.then_some(w.next), "learning": m.samples.len() < LEARNED, "error": null, "market": market, "today": today, "hits": hits,
             "created": w.created,
@@ -779,7 +781,7 @@ fn fits(w: &Watch, a: &Ad, km: Option<u32>, main: Option<u32>) -> Result<f64, St
         words::says(&all, &glued, word) || words::misspelt(&all, word, at_home).is_some() || word.parse().is_ok_and(|n: u32| inches == Some(n)) || words::synonyms(word).iter().any(|s| words::says(&all, &glued, s))
     };
     // "Fernseher" on the television shelf needs no such word in the ad
-    let given = |q: &str| main == Some(a.category) && !words::synonyms(q).is_empty();
+    let given = |q: &str| main == Some(a.category) && !words::synonyms(q).is_empty() && !words::electric(q);
     let lacks = |way: &Vec<String>| way.iter().filter(|q| !matches!(q.as_str(), "zoll" | "gb" | "und" | "mit" | "fuer") && !given(q) && !there(q)).count();
     let missing = words::ways(&w.query, at_home).iter().map(lacks).min().unwrap_or(0) + w.must.iter().filter(|m| !there(m)).count();
     if missing > 0 && a.checked.is_some() {

@@ -4,7 +4,8 @@
 
 use crate::fit::{Fit, Traits};
 use crate::words;
-use std::collections::HashMap;
+use std::cell::OnceCell;
+use std::collections::{BTreeMap, HashMap};
 
 /// An ad as the market sees it.
 #[derive(Clone, Debug)]
@@ -27,6 +28,21 @@ pub struct Market {
     pub samples: Vec<Sample>,
     known: HashMap<String, u32>,
     fit: Option<Fit>,
+    table: OnceCell<Table>,
+}
+
+/// What every comparison needs of every ad. Worked out once, until an ad is added.
+struct Table {
+    ids: HashMap<String, u32>,
+    rows: Vec<Row>,
+}
+
+struct Row {
+    /// Its words and what they say, squared.
+    words: Vec<(u32, f64)>,
+    norm: f64,
+    variants: u32,
+    expect: f64,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -78,6 +94,7 @@ impl Market {
             *self.known.entry(w.clone()).or_default() += 1;
         }
         self.samples.push(s);
+        self.table = OnceCell::new();
         // a tenth more than last time: worth learning again
         if self.samples.len() >= self.fit.as_ref().map_or(40, |f| f.from + f.from / 10 + 5) {
             self.fit();
@@ -88,12 +105,14 @@ impl Market {
         self.fit = Fit::new(self.samples.iter().filter(|s| usable(s) && !s.broken).map(|s| (s.id, &s.traits, f64::from(s.price).ln())));
     }
 
-    pub fn of(samples: Vec<Sample>) -> Self {
+    pub fn of(mut samples: Vec<Sample>) -> Self {
+        // always the same order, so that a restart does not change any price
+        samples.sort_unstable_by_key(|s| s.id);
         let mut known = HashMap::new();
         for w in samples.iter().flat_map(|s| &s.words) {
             *known.entry(w.clone()).or_default() += 1;
         }
-        let mut m = Market { samples, known, fit: None };
+        let mut m = Market { samples, known, fit: None, table: OnceCell::new() };
         m.fit();
         m
     }
@@ -108,16 +127,26 @@ impl Market {
         rare * lonely * if words::is_model(w) { 1.7 } else { 1.0 }
     }
 
+    fn expect(&self, s: &Sample) -> f64 {
+        self.fit.as_ref().map_or(0.0, |f| MODEL * f.guess(s.id, &s.traits))
+    }
+
+    fn table(&self) -> &Table {
+        self.table.get_or_init(|| {
+            let ids: HashMap<String, u32> = self.known.keys().cloned().zip(0..).collect();
+            let says: HashMap<&str, (u32, f64)> = ids.iter().map(|(w, id)| (w.as_str(), (*id, self.weight(w).powi(2)))).collect();
+            let rows = self.samples.iter().map(|s| {
+                let words: Vec<(u32, f64)> = s.words.iter().filter_map(|w| says.get(w.as_str()).copied()).collect();
+                Row { norm: words.iter().map(|w| w.1).sum(), words, variants: variants(s), expect: self.expect(s) }
+            }).collect();
+            Table { ids, rows }
+        })
+    }
+
     /// 0 (another thing) to 1 (the same).
-    fn same(&self, a: &Sample, mine: &HashMap<&str, f64>, norm: f64, b: &Sample) -> f64 {
-        let (mut both, mut other) = (0.0, 0.0);
-        for w in &b.words {
-            let x = self.weight(w).powi(2);
-            other += x;
-            if mine.contains_key(w.as_str()) {
-                both += x;
-            }
-        }
+    fn same(a: &Sample, mine: &[u32], norm: f64, kind: u32, b: &Sample, row: &Row) -> f64 {
+        let other = row.norm;
+        let both: f64 = row.words.iter().filter(|w| mine.contains(&w.0)).map(|w| w.1).sum();
         let mut s = if norm > 0.0 && other > 0.0 { both / (norm * other).sqrt() } else { 0.0 };
         s *= match (a.inches, b.inches) {
             (Some(x), Some(y)) => (-(f64::from(x.abs_diff(y)) / 3.5).powi(2)).exp(),
@@ -133,23 +162,23 @@ impl Market {
         if a.new != b.new {
             s *= 0.7;
         }
-        let differ = words::VARIANTS.iter().filter(|v| a.words.iter().any(|w| w == *v) != b.words.iter().any(|w| w == *v)).count();
-        (s * 0.55f64.powi(differ as i32)).min(1.0)
+        (s * 0.55f64.powi((kind ^ row.variants).count_ones() as i32)).min(1.0)
     }
 
     /// None while there is nothing to compare with.
     pub fn worth(&self, a: &Sample, now: i64) -> Option<Worth> {
-        let mine: HashMap<&str, f64> = a.words.iter().map(|w| (w.as_str(), self.weight(w).powi(2))).collect();
-        let norm: f64 = mine.values().sum();
+        let table = self.table();
+        let own: BTreeMap<&str, f64> = a.words.iter().map(|w| (w.as_str(), self.weight(w).powi(2))).collect();
+        let norm: f64 = own.values().sum();
+        let mine: Vec<u32> = own.keys().filter_map(|w| table.ids.get(*w).copied()).collect();
+        let kind = variants(a);
         // The model says what a thing like this should cost; the closest ads say how far off the model is right here.
         // The broken ones have no model of their own, there the neighbours alone decide.
-        let fit = self.fit.as_ref().filter(|_| !a.broken);
-        let expect = |s: &Sample| fit.map_or(0.0, |f| MODEL * f.guess(s.id, &s.traits));
-        let mine_expected = expect(a);
-        let mut rows: Vec<(f64, f64, f64, u64)> = self.samples.iter()
-            .filter(|b| b.id != a.id && b.broken == a.broken && usable(b))
-            .map(|b| {
-                let same = self.same(a, &mine, norm, b);
+        let mine_expected = if a.broken { 0.0 } else { self.expect(a) };
+        let mut rows: Vec<(f64, f64, f64, u64)> = self.samples.iter().zip(&table.rows)
+            .filter(|(b, _)| b.id != a.id && b.broken == a.broken && usable(b))
+            .map(|(b, row)| {
+                let same = Self::same(a, &mine, norm, kind, b, row);
                 let size = match (a.inches, b.inches) {
                     (Some(x), Some(y)) => (-(f64::from(x.abs_diff(y)) / 5.0).powi(2)).exp(),
                     _ => 0.5,
@@ -157,18 +186,18 @@ impl Market {
                 let fresh = 0.5f64.powf((now - b.t).max(0) as f64 / DAY / 21.0);
                 let shelf = if a.category == b.category { 1.0 } else { 0.08 };
                 // everything on the same shelf counts a little, so an unknown thing still gets a careful guess
-                ((0.015 * size + same.powi(3)) * fresh * shelf, same, f64::from(b.price).ln() - expect(b), b.id)
+                ((0.015 * size + same.powi(3)) * fresh * shelf, same, f64::from(b.price).ln() - if a.broken { 0.0 } else { row.expect }, b.id)
             })
             .collect();
         if rows.len() < 5 {
             return None;
         }
         // The best matches only: a thousand strangers must not outvote ten equals.
-        rows.sort_by(|x, y| y.0.total_cmp(&x.0));
+        rows.sort_unstable_by(|x, y| y.0.total_cmp(&x.0).then(y.3.cmp(&x.3)));
         rows.truncate(60);
         let similar = rows.iter().filter(|r| r.1 >= 0.35).take(6).map(|r| r.3).collect();
         let closest = rows.iter().take(8).map(|r| r.1).sum::<f64>() / 8.0;
-        rows.sort_by(|x, y| x.2.total_cmp(&y.2));
+        rows.sort_unstable_by(|x, y| x.2.total_cmp(&y.2).then(x.3.cmp(&y.3)));
         let sum: f64 = rows.iter().map(|r| r.0).sum();
         let at = |q: f64| {
             let mut seen = 0.0;
@@ -197,6 +226,11 @@ impl Market {
         let at = |q: f64| p[((p.len() - 1) as f64 * q).round() as usize];
         Some((p.len(), at(0.5), at(0.2), at(0.8), p))
     }
+}
+
+/// Which of "pro", "max", "ti" … it has, one bit each.
+fn variants(s: &Sample) -> u32 {
+    words::VARIANTS.iter().enumerate().filter(|(_, v)| s.words.iter().any(|w| w == *v)).map(|(i, _)| 1 << i).sum()
 }
 
 fn usable(s: &Sample) -> bool {
@@ -251,5 +285,12 @@ mod tests {
         let m = market();
         let w = m.worth(&Sample::new(0, "Grundig Röhre antik", "", 175, 20, 1_000_000, false, true), 1_000_000).unwrap();
         assert!(w.confidence < 0.3, "{w:?}");
+    }
+
+    #[test]
+    fn a_restart_changes_no_price() {
+        let ads: Vec<Sample> = (0..200).map(|i| Sample::new(i, ["Samsung Fernseher", "LG OLED TV", "Fernseher"][i as usize % 3], "", 175, 50 + (i * 37 % 400) as u32, 0, false, true)).collect();
+        let (there, back) = (Market::of(ads.clone()), Market::of(ads.iter().rev().cloned().collect()));
+        assert!(ads.iter().all(|a| there.worth(a, 0) == back.worth(a, 0)));
     }
 }

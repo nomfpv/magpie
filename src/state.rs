@@ -69,6 +69,12 @@ pub struct Watch {
     pub last: Option<i64>,
     #[serde(skip)]
     pub next: i64,
+    /// Counts the looks, see `look`.
+    #[serde(skip)]
+    pub turn: u32,
+    /// The whole shelf is too busy to read along.
+    #[serde(skip)]
+    pub crowded: bool,
 }
 
 impl Default for Watch {
@@ -76,7 +82,7 @@ impl Default for Watch {
         Watch {
             id: 0, name: String::new(), query: String::new(), active: true, must: vec![], not: vec![], price_min: None, price_max: None,
             radius_km: None, shipping: true, defects: false, commercial: true, level: "gut".into(), category: None, created: 0,
-            learned: 0, every: 0, last: None, next: 0,
+            learned: 0, every: 0, last: None, next: 0, turn: 0, crowded: false,
         }
     }
 }
@@ -124,6 +130,11 @@ pub struct Ad {
     pub tell: bool,
     /// Came with the first look, not news.
     pub old_news: bool,
+    /// When a message went out from here, and with what words.
+    pub sent: Option<i64>,
+    pub said: String,
+    /// When it got cheaper.
+    pub dropped: Option<i64>,
     // what we make of it
     pub fits: bool,
     pub fair: Option<f64>,
@@ -150,6 +161,16 @@ impl Ad {
 
     pub fn url(&self) -> String {
         format!("https://www.kleinanzeigen.de{}", self.path)
+    }
+
+    pub fn reprice(&mut self, price: Option<u32>, vb: bool) {
+        if self.price.zip(price).is_some_and(|(old, new)| new < old) {
+            self.old_price = self.price;
+            self.dropped = Some(when::now());
+            // cheaper now: worth telling again
+            self.alerted = false;
+        }
+        (self.price, self.vb) = (price, vb);
     }
 
     fn broken(&self) -> bool {
@@ -180,6 +201,12 @@ pub struct State {
     pub offline: bool,
     /// Local day and how often we looked on it.
     scans: (i64, u32),
+    /// Models whose prices we asked for, and when.
+    pub asked: HashMap<String, i64>,
+    /// When each way of asking was last used, by search.
+    pub looked: HashMap<(u32, usize), i64>,
+    /// The last question that could have waited.
+    pub spare: i64,
 }
 
 impl State {
@@ -194,6 +221,7 @@ impl State {
             settings: saved.settings, watches: saved.watches, last_id: saved.last_id, ads: HashMap::new(), markets: HashMap::new(),
             // higher than anything an open page has seen before a restart
             rev: when::now() as u64, dir, log: None, last_scan: None, blocked_until: None, refusals: 0, offline: false, scans: (0, 0),
+            asked: HashMap::new(), looked: HashMap::new(), spare: 0,
         };
         // a half-written last line (power cut) is skipped
         for line in fs::read_to_string(s.dir.join("ads.jsonl")).unwrap_or_default().lines() {
@@ -295,6 +323,7 @@ impl State {
     /// Another query: what was found so far belongs to the old one.
     pub fn forget(&mut self, id: u32) {
         self.ads.retain(|k, _| k.0 != id);
+        self.looked.retain(|k, _| k.0 != id);
         if let Err(e) = self.tidy() {
             eprintln!("could not tidy up: {e}");
         }
@@ -308,7 +337,7 @@ impl State {
         if other {
             return None;
         }
-        Some(Sample::new(a.id, &a.title, a.category, a.price?, a.t, a.broken(), worth::is_screen(a.category, &w.query)))
+        Some(Sample::new(a.id, &a.title, &a.text, a.category, a.price?, a.t, a.broken(), worth::is_screen(a.category, &w.query)))
     }
 
     /// Reads a search's prices from its ads again.
@@ -340,22 +369,18 @@ impl State {
     }
 
     /// Everything on a result page: new ads and changed prices. Returns the ones to look at.
-    pub fn take(&mut self, id: u32, found: Vec<site::Found>, first_look: bool) -> Vec<u64> {
+    pub fn take(&mut self, id: u32, found: Vec<site::Found>) -> Vec<u64> {
         let now = when::now();
         let mut fresh = Vec::new();
+        // the last hour before the search was set up still is news
+        let since = self.watch(id).map_or(0, |w| w.created) - 3600;
         for f in found {
             let price = f.price.euro.filter(|p| *p > 0);
             match self.ads.get(&(id, f.id)) {
                 Some(old) if old.price == price || price.is_none() => continue,
                 Some(old) => {
                     let mut ad = old.clone();
-                    if price < ad.price {
-                        ad.old_price = ad.price;
-                        // cheaper now: worth telling again
-                        ad.alerted = false;
-                    }
-                    ad.price = price;
-                    ad.vb = f.price.vb;
+                    ad.reprice(price, f.price.vb);
                     ad.gone = false;
                     self.ads.insert((id, f.id), ad);
                 }
@@ -363,7 +388,7 @@ impl State {
                     self.ads.insert((id, f.id), Ad {
                         watch: id, id: f.id, path: f.path, category: f.category, title: f.title, text: f.text.chars().take(600).collect(), image: f.image,
                         price, old_price: f.old_price, vb: f.price.vb, free: f.price.free, shipping: f.shipping, direct_buy: f.direct_buy, wanted: f.wanted,
-                        plz: f.plz, place: f.place, t: f.t.unwrap_or(now), seen: now, status: "new".into(), old_news: first_look, ..Ad::default()
+                        plz: f.plz, place: f.place, t: f.t.unwrap_or(now), seen: now, status: "new".into(), old_news: f.t.is_some_and(|t| t < since), ..Ad::default()
                     });
                 }
             }
@@ -400,7 +425,9 @@ impl State {
 
         // "1 €" with the real price in the text
         let asked = match a.price {
-            None => a.free.then_some(0),
+            None if a.free => Some(0),
+            // "VB" above, "300 €" below
+            None => risk::real_price(&a.text, 0),
             Some(p) => match risk::real_price(&a.text, p) {
                 Some(real) => {
                     a.reasons.push((false, format!("Im Text stehen {real} € statt {p} €")));
@@ -413,7 +440,7 @@ impl State {
                 None => Some(p),
             },
         };
-        let me = Sample::new(a.id, &a.title, a.category, asked.unwrap_or(0), a.t, a.broken(), worth::is_screen(a.category, &w.query));
+        let me = Sample::new(a.id, &a.title, &a.text, a.category, asked.unwrap_or(0), a.t, a.broken(), worth::is_screen(a.category, &w.query));
         let mut guess = self.markets.get(&id).and_then(|m| m.worth(&me, now));
         let flaw = words::flaw(&a.title, &a.text).filter(|_| !me.broken);
         if let Some((what, left)) = flaw {
@@ -519,7 +546,7 @@ impl State {
             "image": a.image, "fair": whole(a.fair), "low": whole(a.low), "high": whole(a.high), "off": off, "score": a.score.round() as u32,
             "grade": a.grade(), "basis": a.basis.round() as u32, "confidence": a.confidence, "risk": a.risk,
             "risk_level": if a.risk >= risk::HIGH { "high" } else if a.risk >= risk::WATCH { "watch" } else { "low" },
-            "reasons": reasons, "seller": a.seller, "status": a.status, "gone": a.gone, "alerted": a.alerted, "offers": offers, "similar": similar,
+            "reasons": reasons, "seller": a.seller, "status": a.status, "sent": a.sent, "said": a.said, "gone": a.gone, "alerted": a.alerted, "offers": offers, "similar": similar,
         })
     }
 
@@ -611,7 +638,7 @@ fn fits(w: &Watch, a: &Ad, km: Option<u32>, main: Option<u32>) -> Option<f64> {
     }
     let at_home = main.is_none_or(shelf);
     let there = |word: &str| {
-        words::says(&all, &glued, word) || word.parse().is_ok_and(|n: u32| inches == Some(n)) || words::synonyms(word).iter().any(|s| words::says(&all, &glued, s))
+        words::says(&all, &glued, word) || words::misspelt(&all, word) || word.parse().is_ok_and(|n: u32| inches == Some(n)) || words::synonyms(word).iter().any(|s| words::says(&all, &glued, s))
     };
     // "Fernseher" on the television shelf needs no such word in the ad
     let given = |q: &str| main == Some(a.category) && !words::synonyms(q).is_empty();
@@ -675,13 +702,13 @@ mod tests {
         page.push(found(2, "Samsung Fernseher 55 Zoll defekt", 40));
         page.push(found(3, "Wandhalterung für Fernseher 55 Zoll", 10));
         page.push(found(4, "Samsung Fernseher 32 Zoll", 40));
-        s.take(id, page, false);
+        s.take(id, page);
         let grade = |s: &State, ad| s.ads[&(id, ad)].grade();
         assert_eq!(["krass", "normal", "normal", "normal", "normal"], [1, 2, 3, 4, 110].map(|a| grade(&s, a)), "{}", s.ads[&(id, 1)].score);
         // the price of one drops
-        assert_eq!(s.take(id, vec![found(110, "Samsung Fernseher 55 Zoll", 150)], false), [110]);
+        assert_eq!(s.take(id, vec![found(110, "Samsung Fernseher 55 Zoll", 150)]), [110]);
         assert_eq!((grade(&s, 110), s.ads[&(id, 110)].old_price), ("krass", Some(340)));
-        assert!(s.take(id, vec![found(110, "Samsung Fernseher 55 Zoll", 150)], false).is_empty());
+        assert!(s.take(id, vec![found(110, "Samsung Fernseher 55 Zoll", 150)]).is_empty());
         s.settings.name = "Alex".into();
         s.save();
         drop(s);
@@ -689,5 +716,61 @@ mod tests {
         assert_eq!((s.ads.len(), s.settings.name.as_str(), grade(&s, 110)), (34, "Alex", "krass"));
         assert_eq!(s.deals(None, "deals", 9)["deals"].as_array().unwrap().len(), 2);
         fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+/// How good are the prices? `MAGPIE_BENCH=<data folder> cargo test --release bench -- --ignored --nocapture`
+#[cfg(test)]
+mod bench {
+    use super::*;
+
+    #[test]
+    #[ignore]
+    fn bench() {
+        let dir = std::env::var("MAGPIE_BENCH").unwrap();
+        let saved: Saved = serde_json::from_slice(&fs::read(format!("{dir}/magpie.json")).unwrap()).unwrap();
+        let mut ads: HashMap<(u32, u64), Ad> = HashMap::new();
+        for line in fs::read_to_string(format!("{dir}/ads.jsonl")).unwrap().lines() {
+            if let Ok(a) = serde_json::from_str::<Ad>(line) {
+                ads.insert((a.watch, a.id), a);
+            }
+        }
+        let at = |v: &mut Vec<f64>, q: f64| {
+            v.sort_by(f64::total_cmp);
+            v.get((v.len().max(1) - 1) * (q * 100.0) as usize / 100).copied().unwrap_or(0.0)
+        };
+        let now = when::now();
+        let (mut all, mut sure, mut unsure) = (vec![], vec![], vec![]);
+        println!("{:<20} {:>5} {:>7} {:>7} {:>6} {:>7} {:>7} {:>7}", "", "n", "err50", "err80", "conf", "hit50%", "hit65%", "flagged");
+        let mut sums = [0.0; 4];
+        for w in &saved.watches {
+            let samples: Vec<Sample> = ads.values().filter(|a| a.watch == w.id).filter_map(|a| State::sample(w, a)).collect();
+            let m = Market::of(samples.clone());
+            let (mut errors, mut conf, mut hits, mut n) = (vec![], vec![], [0.0; 3], 0.0);
+            for s in samples.iter().filter(|s| !s.broken && s.price > 3) {
+                let Some(g) = m.worth(s, now) else { continue };
+                let p = f64::from(s.price);
+                let e = (p / g.fair).ln().abs();
+                errors.push(e);
+                all.push(e);
+                if g.confidence >= 0.4 { sure.push(e) } else { unsure.push(e) }
+                conf.push(g.confidence);
+                if std::env::var("MAGPIE_SHOW").is_ok_and(|x| x == w.name) && e > 0.45 {
+                    println!("{:>5} ~{:<5.0} c{:.2} [{}] {} | {:?}", s.price, g.fair, g.confidence, s.category, ads[&(w.id, s.id)].title, s.words);
+                }
+                n += 1.0;
+                // the same thing put in for half, and for two thirds, of what this seller wants
+                for (i, x) in [0.5, 0.65, 1.0].into_iter().enumerate() {
+                    hits[i] += f64::from(worth::score(p * x, &g) >= GUT);
+                }
+            }
+            println!("{:<20} {:>5} {:>7.3} {:>7.3} {:>6.2} {:>6.0}% {:>6.0}% {:>6.1}%", w.name, n, at(&mut errors, 0.5), at(&mut errors, 0.8), at(&mut conf, 0.5), 100.0 * hits[0] / n, 100.0 * hits[1] / n, 100.0 * hits[2] / n);
+            for i in 0..3 {
+                sums[i] += hits[i];
+            }
+            sums[3] += n;
+        }
+        println!("all: err50 {:.3} err80 {:.3} | sure n={} err50 {:.3} | unsure n={} err50 {:.3} | hit50 {:.1}% hit65 {:.1}% flagged {:.1}%", at(&mut all, 0.5), at(&mut all, 0.8),
+            sure.len(), at(&mut sure, 0.5), unsure.len(), at(&mut unsure, 0.5), 100.0 * sums[0] / sums[3], 100.0 * sums[1] / sums[3], 100.0 * sums[2] / sums[3]);
     }
 }

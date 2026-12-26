@@ -23,6 +23,7 @@ const ICONS = {
   check: 'm5 12.500 4.500 4.500L19 7',
   image: 'M4 5h16v14H4zM4 16l5-5 4 4 3-3 4 4M15.500 9.500h.1',
   learn: 'M12 3a9 9 0 1 0 9 9',
+  send: 'M21 3 10 14M21 3l-7 18-4-7-7-4 18-7Z',
 };
 function icon(name) {
   const svg = document.createElementNS(NS, 'svg');
@@ -59,6 +60,7 @@ const safeImg = u => typeof u === 'string' && (u.startsWith('https://img.kleinan
 const S = {
   data: null, skew: 0, online: true,
   base: { v: 'all', id: null }, detail: null,
+  account: null, sending: new Map(), failed: new Map(),
   scope: 'deals', order: localStorage.getItem('order') || 'new', deals: null, loadError: null, extra: null,
   sel: null, filter: '', fresh: new Set(), unseen: new Set(),
   offer: new Map(), texts: new Map(),
@@ -67,14 +69,14 @@ const mobile = matchMedia('(max-width: 899px)');
 const now = () => Date.now() / 1000 + S.skew;
 const watchById = id => S.data?.watches.find(w => w.id === id);
 
-async function api(path, method = 'GET', body) {
+async function api(path, method = 'GET', body, wait = 20000) {
   let res;
   try {
     res = await fetch(path, {
       method,
       headers: body ? { 'Content-Type': 'application/json' } : undefined,
       body: body ? JSON.stringify(body) : undefined,
-      signal: AbortSignal.timeout(20000),
+      signal: AbortSignal.timeout(wait),
     });
   } catch {
     throw new Error('magpie ist nicht erreichbar.');
@@ -572,11 +574,86 @@ async function setStatus(d, status, silent) {
 }
 const toggleSave = d => setStatus(d, d.status === 'saved' || d.status === 'contacted' ? 'new' : 'saved');
 
+/* sending from the owner's account */
+const HOLD = 5;
+async function loadAccount() {
+  try {
+    const a = await api('/api/account');
+    if (JSON.stringify(a) === JSON.stringify(S.account)) return;
+    S.account = a;
+    renderAccount();
+    renderInspector();
+  } catch { /* the next look tells */ }
+}
+function renderAccount() {
+  const a = S.account;
+  $('#account').hidden = !a?.able;
+  if (!a?.able) return;
+  $('#account-state').textContent = a.login ? 'Verbunden. „Angebot senden“ schreibt direkt aus deinem Konto.'
+    : a.window ? 'Das Fenster ist offen. Log dich dort ein, dann geht es hier weiter.'
+      : 'Noch nicht verbunden. Du loggst dich einmal selbst ein, magpie bekommt dein Passwort nicht.';
+  $('#account [data-act="login"] span').textContent = a.login ? 'Neu einloggen' : 'Bei Kleinanzeigen einloggen';
+  $('#account [data-act="logout"]').hidden = !a.login;
+}
+// One press sends. A few seconds to take it back, because "Ich nehme es" is a promise.
+function startSend(d) {
+  if (S.sending.has(d.id)) return;
+  const job = { left: HOLD, text: messageFor(d) };
+  S.sending.set(d.id, job);
+  job.timer = setInterval(() => {
+    job.left--;
+    if (job.left > 0) return renderInspector();
+    clearInterval(job.timer);
+    sendNow(d, job);
+  }, 1000);
+  renderInspector();
+}
+function stopSend(d) {
+  const job = S.sending.get(d.id);
+  if (!job || job.left <= 0) return;
+  clearInterval(job.timer);
+  S.sending.delete(d.id);
+  renderInspector();
+  toast('Nichts gesendet');
+}
+async function sendNow(d, job) {
+  renderInspector();
+  try {
+    const r = await api(`/api/deals/${d.id}/send`, 'POST', { text: job.text, again: !!d.sent }, 120000);
+    toast(r.line);
+  } catch (e) {
+    S.failed.set(d.id, e.message);
+    toast(e.message);
+  }
+  S.sending.delete(d.id);
+  const fresh = await api(`/api/deals/${d.id}`).catch(() => null);
+  const now = S.deals?.find(x => x.id === d.id) || d;
+  if (fresh) Object.assign(now, fresh.deal);
+  renderList();
+  renderInspector();
+  loadAccount();
+}
+function sendBlock(d, own) {
+  const job = S.sending.get(d.id);
+  if (job) {
+    return h('div', { class: 'cta' }, job.left > 0
+      ? h('button', { type: 'button', class: 'btn wide hold', id: 'contact', onclick: () => stopSend(d) }, `Abbrechen, sendet in ${job.left} s`)
+      : h('p', { class: 'note', role: 'status' }, 'Wird gesendet, das dauert ein paar Sekunden …'));
+  }
+  const failed = S.failed.get(d.id);
+  return h('div', { class: 'cta' },
+    failed ? h('p', { class: 'formerr', role: 'alert' }, failed) : d.sent ? h('p', { class: 'note' }, `Gesendet ${age(d.sent)}`) : null,
+    h('button', { type: 'button', class: d.sent ? 'btn wide' : 'btn primary wide', id: 'contact', onclick: () => { S.failed.delete(d.id); startSend(d); } },
+      icon('send'), d.sent ? 'Noch einmal senden' : 'Angebot senden'),
+    own);
+}
+
 function messageBlock(d) {
   const url = safeAdUrl(d.url);
   const offer = offerFor(d);
+  const direct = S.account?.able && S.account.login && offer;
   const primary = url
-    ? h('a', { class: 'btn primary wide', id: 'contact', href: url, target: '_blank', rel: 'noopener noreferrer', onclick: () => contact(d) },
+    ? h('a', { class: direct ? 'btn wide' : 'btn primary wide', id: direct ? 'open-ad' : 'contact', href: url, target: '_blank', rel: 'noopener noreferrer', onclick: () => contact(d) },
       icon('copy'), offer ? 'Kopieren und Anzeige öffnen' : 'Anzeige öffnen')
     : h('p', { class: 'note' }, 'Der Link zur Anzeige fehlt.');
   if (!offer) return h('section', { class: 'message' }, h('div', { class: 'cta' }, primary));
@@ -593,14 +670,16 @@ function messageBlock(d) {
         for (const b of seg.children) b.setAttribute('aria-pressed', String(b === e.currentTarget));
       },
     }, h('span', null, names[o.kind] || o.kind), h('b', null, o.price == null ? '' : eur(o.price)))));
-  return h('section', { class: 'message' }, h('h3', null, 'Deine Nachricht'), seg, area, h('div', { class: 'cta' }, primary));
+  return h('section', { class: 'message' }, h('h3', null, 'Deine Nachricht'), seg, area,
+    direct ? sendBlock(d, primary) : h('div', { class: 'cta' }, primary),
+    S.account?.able && !direct ? h('a', { class: 'note link', href: '#/settings' }, 'Direkt von hier senden? Kleinanzeigen verbinden') : null);
 }
 
 let inspSig = '';
 function renderInspector() {
   const box = $('#insp');
   const d = current();
-  const sig = d ? JSON.stringify(d) : `none/${S.sel}`;
+  const sig = d ? JSON.stringify([d, S.account, S.sending.get(d.id)?.left, S.failed.get(d.id)]) : `none/${S.sel}`;
   if (sig === inspSig) return;
   // A background refresh must not yank the text field away while typing.
   const same = +box.dataset.id === d?.id;
@@ -877,6 +956,8 @@ function fillSettings() {
   $('#quiet-times').hidden = !c.quiet;
   $('#settings-err').textContent = '';
   $('#test-result').textContent = '';
+  renderAccount();
+  loadAccount();
 }
 settings.elements.quiet.addEventListener('change', e => { $('#quiet-times').hidden = !e.target.checked; });
 settings.addEventListener('submit', async e => {
@@ -937,6 +1018,28 @@ const ACTIONS = {
     } catch (e) {
       $('#dlg-err').textContent = e.message;
     }
+  },
+  login: async () => {
+    // opened within the click, or the browser takes it for an advert
+    const tab = window.open('', '_blank');
+    $('#account-state').textContent = 'Der Browser auf dem Server startet …';
+    try {
+      const r = await api('/api/account/login', 'POST', {}, 90000);
+      const to = `${r.secure ? 'https' : 'http'}://${location.hostname}:${r.port}${r.path}`;
+      if (tab) { tab.opener = null; tab.location = to; } else location.href = to;
+    } catch (e) {
+      tab?.close();
+      $('#account-state').textContent = e.message;
+      return;
+    }
+    loadAccount();
+  },
+  logout: async () => {
+    try {
+      await api('/api/account/logout', 'POST', {}, 60000);
+      toast('Abgemeldet');
+    } catch (e) { toast(e.message); }
+    loadAccount();
   },
   test: async () => {
     const out = $('#test-result');
@@ -1016,6 +1119,10 @@ document.addEventListener('keydown', e => {
   else if (e.key === 'c') copyOnly(d);
 });
 
+loadAccount();
+// back from the login window
+document.addEventListener('visibilitychange', () => { if (!document.hidden) loadAccount(); });
+setInterval(() => { if (!document.hidden && S.account?.window) loadAccount(); }, 4000);
 for (const slot of $$('i[data-icon]')) slot.replaceWith(icon(slot.dataset.icon));
 addEventListener('hashchange', () => { applyRoute(); });
 mobile.addEventListener('change', () => { renderList(); renderInspector(); });

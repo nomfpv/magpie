@@ -84,6 +84,10 @@ pub fn search_path(query: &str, category: Option<u32>, newest: bool, page: u32) 
     let sort = if newest { "sortierung:neuste/" } else { "" };
     let pages = if page > 1 { format!("seite:{page}/") } else { String::new() };
     let cat = category.map_or(String::new(), |c| format!("c{c}"));
+    if slug.is_empty() {
+        // the whole shelf
+        return format!("/s-{sort}{pages}{cat}");
+    }
     format!("/s-{sort}{pages}{slug}/k0{cat}")
 }
 
@@ -300,6 +304,7 @@ mod tests {
     fn addresses() {
         assert_eq!(search_path("Fernseher 55\" oled", None, true, 1), "/s-sortierung:neuste/fernseher-55-oled/k0");
         assert_eq!(search_path("Kühlschrank", Some(176), false, 3), "/s-seite:3/k%C3%BChlschrank/k0c176");
+        assert_eq!(search_path("", Some(175), true, 2), "/s-sortierung:neuste/seite:2/c175");
     }
 
     #[test]

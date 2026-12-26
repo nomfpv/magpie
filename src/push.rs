@@ -85,7 +85,7 @@ pub fn run(app: &App) {
             }
             let best = s.ads.values().filter(|a| a.tell).max_by(|a, b| a.score.total_cmp(&b.score));
             match best {
-                Some(a) if !quiet && (sent.len() < PER_HOUR || a.grade() == "krass") => ((a.watch, a.id), a.price, message(&s, a)),
+                Some(a) if !quiet && (sent.len() < PER_HOUR || a.grade() == "krass") => ((a.watch, a.id), a.price, message(&s, a), s.offers(a).into_iter().find(|o| o.recommended).and_then(|o| o.price)),
                 _ => {
                     // a finished check wakes us; the clock alone is enough for the end of the quiet hours
                     let wait = if best.is_some() { 60 } else { 3600 };
@@ -94,7 +94,12 @@ pub fn run(app: &App) {
                 }
             }
         };
-        let (key, price, message) = next;
+        let (key, price, mut message, offer) = next;
+        // the button to send it only where sending works
+        if let Some(o) = offer.filter(|_| app.hand.as_ref().is_some_and(|h| h.view()["login"] == true)) {
+            message["offer"] = key.1.into();
+            message["body"] = format!("{}\nDein Angebot: {o} €", message["body"].as_str().unwrap_or("")).into();
+        }
         match door.send(&message) {
             Ok(()) => {
                 pause = 5;

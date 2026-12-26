@@ -2,6 +2,7 @@
 //! same thing (rare words and model names count most, size and storage must fit), how fresh they are, and the weighted
 //! median of their prices is the market price. The fewer real matches there are, the less a low price is believed.
 
+use crate::fit::{Fit, Traits};
 use crate::words;
 use std::collections::HashMap;
 
@@ -16,12 +17,16 @@ pub struct Sample {
     pub price: u32,
     pub t: i64,
     pub broken: bool,
+    /// Never used.
+    pub new: bool,
+    pub traits: Traits,
 }
 
 #[derive(Default)]
 pub struct Market {
     pub samples: Vec<Sample>,
     known: HashMap<String, u32>,
+    fit: Option<Fit>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -37,6 +42,8 @@ pub struct Worth {
 }
 
 const DAY: f64 = 86_400.0;
+/// How far the learned model is followed; the rest is left to the neighbours. Measured with `bench` in state.rs.
+const MODEL: f64 = 0.7;
 /// Asked is not paid: what private sellers let go on average.
 const ASKED_TO_PAID: f64 = 0.95;
 
@@ -45,8 +52,19 @@ pub fn is_screen(category: u32, query: &str) -> bool {
 }
 
 impl Sample {
-    pub fn new(id: u64, title: &str, category: u32, price: u32, t: i64, broken: bool, screen: bool) -> Self {
-        Sample { id, words: words::telling(title), inches: words::inches(title, screen), gb: words::storage(title), category, price, t, broken }
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(id: u64, title: &str, text: &str, category: u32, price: u32, t: i64, broken: bool, screen: bool) -> Self {
+        let mut words = words::telling(title);
+        if !words.iter().any(|w| w.len() >= 4 && words::is_model(w)) {
+            words.extend(words::told_in_text(text));
+            words.sort();
+            words.dedup();
+        }
+        // in the text only what is said with its unit
+        let inches = words::inches(title, screen).or_else(|| if screen { words::inches(text, false) } else { None });
+        let (gb, new) = (words::storage(title).or_else(|| words::storage(text)), words::unused(title, text));
+        let traits = words::traits(title, text, category, inches, gb, new, screen);
+        Sample { id, words, inches, gb, category, price, t, broken, new, traits }
     }
 }
 
@@ -60,6 +78,14 @@ impl Market {
             *self.known.entry(w.clone()).or_default() += 1;
         }
         self.samples.push(s);
+        // a tenth more than last time: worth learning again
+        if self.samples.len() >= self.fit.as_ref().map_or(40, |f| f.from + f.from / 10 + 5) {
+            self.fit();
+        }
+    }
+
+    fn fit(&mut self) {
+        self.fit = Fit::new(self.samples.iter().filter(|s| usable(s) && !s.broken).map(|s| (s.id, &s.traits, f64::from(s.price).ln())));
     }
 
     pub fn of(samples: Vec<Sample>) -> Self {
@@ -67,7 +93,9 @@ impl Market {
         for w in samples.iter().flat_map(|s| &s.words) {
             *known.entry(w.clone()).or_default() += 1;
         }
-        Market { samples, known }
+        let mut m = Market { samples, known, fit: None };
+        m.fit();
+        m
     }
 
     /// How much a word says: "samsung" in every second ad little, "s95c" a lot.
@@ -102,6 +130,9 @@ impl Market {
             (None, None) => 1.0,
             _ => 0.65,
         };
+        if a.new != b.new {
+            s *= 0.7;
+        }
         let differ = words::VARIANTS.iter().filter(|v| a.words.iter().any(|w| w == *v) != b.words.iter().any(|w| w == *v)).count();
         (s * 0.55f64.powi(differ as i32)).min(1.0)
     }
@@ -110,8 +141,13 @@ impl Market {
     pub fn worth(&self, a: &Sample, now: i64) -> Option<Worth> {
         let mine: HashMap<&str, f64> = a.words.iter().map(|w| (w.as_str(), self.weight(w).powi(2))).collect();
         let norm: f64 = mine.values().sum();
+        // The model says what a thing like this should cost; the closest ads say how far off the model is right here.
+        // The broken ones have no model of their own, there the neighbours alone decide.
+        let fit = self.fit.as_ref().filter(|_| !a.broken);
+        let expect = |s: &Sample| fit.map_or(0.0, |f| MODEL * f.guess(s.id, &s.traits));
+        let mine_expected = expect(a);
         let mut rows: Vec<(f64, f64, f64, u64)> = self.samples.iter()
-            .filter(|b| b.id != a.id && b.broken == a.broken && b.price > 3 && b.price < 900_000)
+            .filter(|b| b.id != a.id && b.broken == a.broken && usable(b))
             .map(|b| {
                 let same = self.same(a, &mine, norm, b);
                 let size = match (a.inches, b.inches) {
@@ -121,7 +157,7 @@ impl Market {
                 let fresh = 0.5f64.powf((now - b.t).max(0) as f64 / DAY / 21.0);
                 let shelf = if a.category == b.category { 1.0 } else { 0.08 };
                 // everything on the same shelf counts a little, so an unknown thing still gets a careful guess
-                ((0.015 * size + same.powi(3)) * fresh * shelf, same, f64::from(b.price).ln(), b.id)
+                ((0.015 * size + same.powi(3)) * fresh * shelf, same, f64::from(b.price).ln() - expect(b), b.id)
             })
             .collect();
         if rows.len() < 5 {
@@ -145,7 +181,7 @@ impl Market {
             rows[rows.len() - 1].2
         };
         let basis = sum * sum / rows.iter().map(|r| r.0 * r.0).sum::<f64>();
-        let (low, mid, high) = (at(0.2), at(0.5), at(0.8));
+        let (low, mid, high) = (mine_expected + at(0.2), mine_expected + at(0.5), mine_expected + at(0.8));
         let spread = (high - low) / 1.68;
         let confidence = basis / (basis + 5.0) * (0.25 + 0.75 * (closest / 0.6).min(1.0)) * (1.0 - 0.6 * ((spread - 0.25) / 0.75).clamp(0.0, 1.0));
         Some(Worth { fair: mid.exp() * ASKED_TO_PAID, low: low.exp(), high: high.exp(), basis, confidence, similar })
@@ -161,6 +197,10 @@ impl Market {
         let at = |q: f64| p[((p.len() - 1) as f64 * q).round() as usize];
         Some((p.len(), at(0.5), at(0.2), at(0.8), p))
     }
+}
+
+fn usable(s: &Sample) -> bool {
+    s.price > 3 && s.price < 900_000
 }
 
 /// 0 to 100: how much of a bargain, already careful about unsure estimates and small sums.
@@ -184,7 +224,7 @@ mod tests {
         for (title, price, n) in [("LG OLED55C2 55 Zoll OLED", 600, 9), ("Samsung UE55JU6050 55 Zoll LED", 120, 9), ("Samsung GQ65Q80 65 Zoll QLED", 450, 9), ("Philips 32 Zoll Fernseher", 50, 12)] {
             for i in 0..n {
                 id += 1;
-                m.add(Sample::new(id, title, 175, price + price * (i as u32 % 5) / 25, 1_000_000, false, true));
+                m.add(Sample::new(id, title, "", 175, price + price * (i as u32 % 5) / 25, 1_000_000, false, true));
             }
         }
         m
@@ -194,7 +234,7 @@ mod tests {
     fn the_same_thing_sets_the_price() {
         let m = market();
         let at = |t: &str, p| {
-            let w = m.worth(&Sample::new(0, t, 175, p, 1_000_000, false, true), 1_000_000).unwrap();
+            let w = m.worth(&Sample::new(0, t, "", 175, p, 1_000_000, false, true), 1_000_000).unwrap();
             (w.clone(), score(f64::from(p), &w))
         };
         let (w, s) = at("LG 55\" OLED C2 OLED55C2", 330);
@@ -209,7 +249,7 @@ mod tests {
     #[test]
     fn strangers_are_not_believed() {
         let m = market();
-        let w = m.worth(&Sample::new(0, "Grundig Röhre antik", 175, 20, 1_000_000, false, true), 1_000_000).unwrap();
+        let w = m.worth(&Sample::new(0, "Grundig Röhre antik", "", 175, 20, 1_000_000, false, true), 1_000_000).unwrap();
         assert!(w.confidence < 0.3, "{w:?}");
     }
 }

@@ -30,6 +30,93 @@ pub fn telling(title: &str) -> Vec<String> {
     t
 }
 
+/// Everything about an ad that may move its price, for `fit`: words, pairs that belong together ("gen 9", "x1 carbon"),
+/// and what can be measured.
+pub fn traits(title: &str, text: &str, category: u32, inches: Option<u32>, gb: Option<u32>, new: bool, screen: bool) -> crate::fit::Traits {
+    let raw = tokens(title);
+    let mut t: Vec<String> = Vec::with_capacity(raw.len());
+    for w in raw {
+        // "16 gb" and "16GB" are one word
+        match t.last_mut() {
+            Some(l) if matches!(w.as_str(), "gb" | "tb" | "zoll") && l.bytes().all(|b| b.is_ascii_digit()) => l.push_str(&w),
+            _ => t.push(w),
+        }
+    }
+    let mut words: Vec<String> = t.windows(2).filter(|p| p.iter().all(|w| w.len() <= 12 && !FILLER.contains(&w.as_str()))).map(|p| format!("{} {}", p[0], p[1])).collect();
+    let number = |w: &String| w.bytes().all(|b| b.is_ascii_digit());
+    words.extend(t.iter().filter(|w| !number(w) && w.len() > 1).cloned());
+    words.extend(told_in_text(text));
+    words.push(format!("@{category}"));
+    if new {
+        words.push("@new".into());
+    }
+    let below = tokens(text);
+    // what the text says counts as its own word: "akku" there is something else than in the title
+    words.extend(below.iter().take(60).filter(|w| w.len() > 3 && !number(w)).map(|w| format!("~{w}")));
+    words.sort();
+    words.dedup();
+    let mut numbers = Vec::new();
+    let mut put = |name: &'static str, none: &'static str, x: Option<f64>| match x {
+        Some(x) => numbers.push((name, x)),
+        None => numbers.push((none, 1.0)),
+    };
+    if screen {
+        let size = inches.map(|i| (f64::from(i) / 45.0).ln() * 2.0);
+        put("size", "no size", size);
+        put("size2", "no size", size.map(|x| x * x));
+    }
+    put("gb", "no gb", gb.map(|g| (f64::from(g) / 256.0).ln() / 2.0));
+    put("cpu", "no cpu", cpu_generation(&t).or_else(|| cpu_generation(&below)).map(|g| (f64::from(g) - 9.0) / 4.0));
+    put("age", "no age", age(&t).or_else(|| age(&below)).map(|a| (f64::from(a) - 4.0) / 4.0));
+    crate::fit::Traits { words, numbers }
+}
+
+/// i5-8250U: 8, i7-1185G7: 11, i9-13900: 13.
+fn cpu_generation(t: &[String]) -> Option<u32> {
+    let i = t.iter().position(|w| matches!(w.as_str(), "i3" | "i5" | "i7" | "i9"))?;
+    t[i + 1..].iter().take(3).find_map(|w| {
+        let digits = w.bytes().take_while(u8::is_ascii_digit).count();
+        let n: u32 = w[..digits].parse().ok()?;
+        match digits {
+            3 if w.len() <= 4 => Some(1),
+            // 1185G7 and 1235U are of the 11th and 12th, 8250U of the 8th
+            4 if (1000..1500).contains(&n) => Some(n / 100),
+            4 => Some(n / 1000),
+            5 => Some(n / 1000),
+            _ if w.ends_with("th") => Some(n),
+            _ => None,
+        }
+    }).filter(|g| (1..=16).contains(g))
+}
+
+/// Years since it was built or bought: "3 Jahre alt", "Baujahr 2019", "von 2021".
+fn age(t: &[String]) -> Option<u32> {
+    let now = 1970 + (crate::when::now() / 31_556_952) as u32;
+    let old = t.windows(3).find_map(|w| (w[1].starts_with("jahre") && w[2] == "alt").then(|| w[0].parse().ok())?);
+    old.or_else(|| t.iter().filter_map(|w| w.parse::<u32>().ok()).find(|y| (2005..=now).contains(y)).map(|y| now - y)).filter(|a| *a <= 25)
+}
+
+/// Size and models that only the text names: "Samsung TV" says little, "UE55JU6050" below it everything.
+pub fn told_in_text(text: &str) -> Vec<String> {
+    let mut t: Vec<String> = tokens(text).into_iter().take(80).filter(|w| {
+        let digits = w.bytes().filter(u8::is_ascii_digit).count();
+        // no "2x", no "100hz", no serial numbers
+        (4..=16).contains(&w.len()) && digits >= 2 && is_model(w) && w.as_bytes()[0].is_ascii_alphabetic()
+    }).take(2).collect();
+    t.dedup();
+    t
+}
+
+/// Never used, still in its box.
+pub fn unused(title: &str, text: &str) -> bool {
+    let t = tokens(&format!("{title} {}", text.chars().take(300).collect::<String>()));
+    t.iter().enumerate().any(|(i, w)| match w.as_str() {
+        "neu" | "nagelneu" | "brandneu" => !t[i.saturating_sub(2)..i].iter().any(|p| matches!(p.as_str(), "wie" | "fast" | "quasi" | "nicht" | "so")) && !t.get(i + 1).is_some_and(|n| matches!(n.as_str(), "gekauft" | "preis" | "wertig")),
+        "versiegelt" | "unbenutzt" | "ungeoeffnet" | "originalverpackt" | "unausgepackt" => !t[i.saturating_sub(2)..i].iter().any(|p| p == "nicht"),
+        _ => false,
+    })
+}
+
 /// Letters and digits in one word: nearly always a model.
 pub fn is_model(w: &str) -> bool {
     w.len() >= 2 && w.bytes().any(|b| b.is_ascii_digit()) && w.bytes().any(|b| b.is_ascii_alphabetic()) && !w.ends_with("zoll") && !w.ends_with("cm")
@@ -160,12 +247,37 @@ const PARTS: &[&str] = &["huelle", "huellen", "case", "cover", "schutzhuelle", "
 ];
 const WITH: &[&str] = &["inkl", "inklusive", "incl", "mit", "samt", "plus", "und", "nebst", "zzgl", "ohne", "integriertem", "ink"];
 
+/// These are sold alone as often as together with the thing: "PS5 Controller", but also "PS5 2 Controller 3 Spiele".
+const EXTRAS: &[&str] = &["controller", "gamepad", "dualsense", "headset", "spiel", "spiele", "game", "games", "laufwerk", "drive", "dock", "stift", "eingabestift", "palmrest", "tastatur", "faceplate", "faceplates", "ladestation",
+    "lenkrad", "joystick", "akku", "batterie", "ram", "festplatte", "ssd", "buersten", "filter", "duese", "aufsatz", "ladeschale", "steelbook", "steering", "joycon", "ersatzfilter", "sattel", "laufrad", "laufraeder", "laufradsatz", "reifen", "bezug", "kissen"];
+/// Words that say the whole thing is there.
+const WHOLE: &[&str] = &["konsole", "bundle", "komplett", "komplettset", "set", "paket", "edition", "digital", "disc", "disk", "laptop", "notebook", "fernseher", "rennrad", "fahrrad", "staubsauger", "akkustaubsauger", "maschine", "vollautomat", "kaffeevollautomat", "sofa", "couch"];
+
+fn extra(t: &[String], asked: &[String], title: &str) -> Option<&'static str> {
+    if storage(title).is_some() || t.iter().any(|w| WHOLE.contains(&w.as_str())) {
+        return None;
+    }
+    t.iter().enumerate().find_map(|(i, w)| {
+        let hit = EXTRAS.iter().find(|e| w == *e)?;
+        let along = t[i.saturating_sub(3)..i].iter().any(|p| WITH.contains(&p.as_str())) || i > 0 && (t[i - 1].len() <= 2 && t[i - 1].parse::<u32>().is_ok_and(|n| n > 1 && n < 5) && i > 1 && is_named(&t[..i - 1], asked) || matches!(t[i - 1].as_str(), "zwei" | "drei" | "viele"));
+        (!along && !asked.contains(w)).then_some(*hit)
+    })
+}
+
+/// The thing itself was named in full before the number: "PS5 2 Controller", not "PlayStation 5 Controller".
+fn is_named(before: &[String], asked: &[String]) -> bool {
+    asked.iter().all(|a| before.contains(a)) || before.iter().any(|w| *w == asked.concat() || phrasings(&asked.join(" ")).contains(w))
+}
+
 /// The accessory the ad is really about, unless the search asked for one.
 pub fn accessory(title: &str, query: &str) -> Option<&'static str> {
     let asked = tokens(query);
     // everything behind "+", "&" or a bracket comes along with the thing
     let main = title.split(['+', '&', '(', '|']).next().filter(|m| m.trim().len() > 3).unwrap_or(title);
     let t = tokens(main);
+    if let Some(e) = extra(&t, &asked, title) {
+        return Some(e);
+    }
     for (i, w) in t.iter().enumerate() {
         let hit = PARTS.iter().find(|p| w == *p || (p.len() >= 5 && w.len() > p.len() && w.ends_with(*p)));
         let Some(hit) = hit else { continue };
@@ -228,6 +340,79 @@ pub fn says(all: &[String], glued: &str, want: &str) -> bool {
     all.iter().any(|t| t.starts_with(w.as_str()) || (w.len() >= 4 && t.contains(w.as_str())))
 }
 
+/// "Fehrnseher", "Samsumg", "Kafeevollautomat": one slip in a long word, two in a very long one.
+pub fn misspelt(all: &[String], want: &str) -> bool {
+    let w = tokens(want);
+    let [w] = w.as_slice() else { return false };
+    if w.len() < 6 || !w.bytes().all(|b| b.is_ascii_lowercase()) {
+        return false;
+    }
+    let most = if w.len() >= 10 { 2 } else { 1 };
+    all.iter().any(|t| t.len().abs_diff(w.len()) <= most && t.as_bytes()[0] == w.as_bytes()[0] && slips(t.as_bytes(), w.as_bytes()) <= most)
+}
+
+/// How many letters were left out, added, wrong or swapped.
+fn slips(a: &[u8], b: &[u8]) -> usize {
+    let mut rows = vec![(0..=b.len()).collect::<Vec<usize>>()];
+    for i in 1..=a.len() {
+        let mut row = vec![i];
+        for j in 1..=b.len() {
+            let mut x = (rows[i - 1][j] + 1).min(row[j - 1] + 1).min(rows[i - 1][j - 1] + usize::from(a[i - 1] != b[j - 1]));
+            if i > 1 && j > 1 && a[i - 1] == b[j - 2] && a[i - 2] == b[j - 1] {
+                x = x.min(rows[i - 2][j - 2] + 1);
+            }
+            row.push(x);
+        }
+        rows.push(row);
+    }
+    rows[a.len()][b.len()]
+}
+
+/// What sellers write instead: "Fernseher 55" is also "TV 55", "PlayStation 5" is "PS5", "RTX 3080" is "RTX3080".
+pub fn phrasings(query: &str) -> Vec<String> {
+    let mut out = vec![query.to_string()];
+    let t = tokens(query);
+    let mut add = |s: String| {
+        if out.len() < 4 && !s.is_empty() && !out.iter().any(|o| tokens(o) == tokens(&s)) {
+            out.push(s);
+        }
+    };
+    for (long, short) in [("playstation ", "ps"), ("nintendo switch", "switch"), ("macbook ", "mac book "), ("thinkpad ", "think pad "), ("xbox series ", "xbox ")] {
+        let q = t.join(" ");
+        if q.contains(long) {
+            add(q.replacen(long, short, 1));
+        }
+    }
+    for (i, w) in t.iter().enumerate() {
+        for other in synonyms(w).iter().filter(|o| *o != w).take(2) {
+            let mut x = t.clone();
+            x[i] = (*other).into();
+            add(x.join(" "));
+        }
+    }
+    // a name and its number, written as one or as two
+    if let Some(i) = (1..t.len()).find(|i| t[*i].as_bytes()[0].is_ascii_digit() && t[i - 1].len() >= 2 && t[i - 1].bytes().all(|b| b.is_ascii_lowercase()) && synonyms(&t[i - 1]).is_empty()) {
+        let mut x = t.clone();
+        let n = x.remove(i);
+        x[i - 1].push_str(&n);
+        add(x.join(" "));
+    }
+    out
+}
+
+/// Maker and model, enough to ask what this very thing costs: "samsung ue55ju6050".
+pub fn essence(title: &str, text: &str) -> Option<String> {
+    let t = tokens(title);
+    let maker = t.iter().find(|w| w.len() >= 2 && w.bytes().all(|b| b.is_ascii_lowercase()) && !FILLER.contains(&w.as_str()) && synonyms(w).is_empty() && !matches!(w.as_str(), "smart" | "zoll" | "led" | "oled" | "qled" | "ultra" | "hd" | "uhd"));
+    let long = |w: &&String| w.len() >= 4 && is_model(w) && w.bytes().filter(u8::is_ascii_digit).count() >= 2;
+    let model = t.iter().find(long).cloned().or_else(|| told_in_text(text).into_iter().next()).or_else(|| t.iter().find(|w| is_model(w)).cloned())?;
+    match maker {
+        Some(m) => Some(format!("{m} {model}")),
+        None if model.len() >= 5 => Some(model),
+        None => None,
+    }
+}
+
 /// Other words for the same kind of thing.
 pub fn synonyms(w: &str) -> &'static [&'static str] {
     const SAME: &[&[&str]] = &[
@@ -285,10 +470,29 @@ mod tests {
 
     #[test]
     fn parts() {
+        let all = tokens("Samsumg Fehrnseher 55 zoll");
+        assert!(misspelt(&all, "fernseher") && misspelt(&all, "samsung") && !misspelt(&all, "monitor") && !misspelt(&tokens("RTX 3090"), "3080"));
+        assert_eq!(phrasings("fernseher 55"), ["fernseher 55", "tv 55", "smarttv 55"]);
+        assert_eq!(phrasings("Playstation 5"), ["Playstation 5", "ps5", "playstation5"]);
+        assert_eq!(phrasings("rtx 3080"), ["rtx 3080", "rtx3080"]);
+        assert_eq!(essence("Samsung Fernseher UE55JU6050 wie neu", "").as_deref(), Some("samsung ue55ju6050"));
+        assert_eq!(essence("Samsung TV", "Modell: GQ65S95C, top").as_deref(), Some("samsung gq65s95c"));
+        assert_eq!(essence("Dyson V11 Absolute", "").as_deref(), Some("dyson v11"));
+        assert_eq!(essence("Schöner Fernseher", ""), None);
         assert!(accessory("Fernsehsessel grau", "fernseher").is_some());
         assert!(accessory("Wandhalterung für Samsung TV", "fernseher").is_some());
         assert!(accessory("Samsung TV 55 inkl. Wandhalterung", "fernseher").is_none());
         assert!(accessory("Samsung TV + Fernbedienung", "fernseher").is_none());
+        for (t, q, part) in [("PS5 Controller", "playstation 5", true), ("Sony PlayStation 5 Pulse 3D Wireless Headset", "playstation 5", true), ("Playstation 5 Disc Drive Laufwerk", "playstation 5", false),
+            ("PS5 2 Controller 3 Spiele", "playstation 5", false), ("PS5 mit Controller und Monitor", "playstation 5", false), ("PlayStation 5 825 GB mit Original Controller", "playstation 5", false),
+            ("Action Spiel Playstation 5 PS5", "playstation 5", true), ("PlayStation 5 Controller weiß", "playstation 5", true), ("Lenovo ThinkPad X390 Yoga Original Stift", "thinkpad", true), ("PS5 Controller", "ps5 controller", false)]
+        {
+            assert_eq!(accessory(t, q).is_some(), part, "{t}");
+        }
+        assert_eq!(cpu_generation(&tokens("ThinkPad i5-8250U")), Some(8));
+        assert_eq!(cpu_generation(&tokens("X1 Carbon i7-1185G7")), Some(11));
+        assert_eq!(cpu_generation(&tokens("PC i9 13900K")), Some(13));
+        assert_eq!(age(&tokens("Der TV ist ca. 10 Jahre alt")), Some(10));
         assert!(part_for("Ich verkaufe diesen hochwertigen EK Trinity Wasserblock für Zotac Trinity RTX 3080", "rtx 3080"));
         assert!(!part_for("Verkaufe meinen Fernseher mit Wandhalterung für kleine Räume", "fernseher 55"));
         assert!(!part_for("RTX 3080 mit Wasserblock für Custom Loop", "rtx 3080"));

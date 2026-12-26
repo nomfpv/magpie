@@ -82,6 +82,14 @@
           <label>Dein Name<input name="name" autocomplete="given-name"></label>
           <label>Wann du abholen kannst<input name="pickup" placeholder="heute oder morgen"></label>
         </fieldset>
+        <fieldset id="account" hidden>
+          <legend>Direkt senden</legend>
+          <p class="note" id="account-state" aria-live="polite"></p>
+          <div class="acts">
+            <button type="button" class="btn" data-act="login"><i data-icon="send"></i><span>Bei Kleinanzeigen einloggen</span></button>
+            <button type="button" class="btn" data-act="logout" hidden><span>Abmelden</span></button>
+          </div>
+        </fieldset>
         <fieldset>
           <legend>Benachrichtigungen</legend>
           <label class="switch"><input type="checkbox" name="push"><span>Push an</span></label>

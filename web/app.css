@@ -278,6 +278,12 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--bone); width: 
 .legend span:nth-child(2) { text-align: center; }
 .legend span:nth-child(3) { text-align: right; }
 .legend small { font: 11.5px system-ui, sans-serif; color: var(--dim); }
+.cta { display: grid; gap: 8px; }
+.cta .note, .cta .formerr { margin: 0; }
+.hold { background: none; border-color: var(--bone); color: var(--bone); font-variant-numeric: tabular-nums; }
+.link { text-decoration: underline; text-underline-offset: 3px; }
+.link:hover { color: var(--bone); }
+.acts { display: flex; flex-wrap: wrap; gap: 8px; }
 .scale figcaption, .note { font-size: 12px; color: var(--dim); }
 
 .insp h3 { font-size: 13px; font-weight: 600; margin-bottom: 8px; }

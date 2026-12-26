@@ -92,6 +92,14 @@ fn route(app: &App, r: &mut Request) -> Result<Option<Sent>, (u16, String)> {
             id.parse().ok().and_then(|id: u64| best(s.ads.values().filter(|a| a.id == id))).map(|a| json!({"deal": s.deal(a)})).ok_or((404, "Diese Anzeige kenne ich nicht mehr.".into()))
         }
         (Method::Post, ["deals", id]) => status(app, id, &body),
+        (Method::Post, ["deals", id, "send"]) => send(app, id, &body),
+        (Method::Get, ["account"]) => Ok(app.hand.as_ref().map_or_else(|| json!({"able": false, "login": false, "window": false}), |h| h.view())),
+        (Method::Post, ["account", what @ ("login" | "logout")]) => match &app.hand {
+            None => no("Der Sende-Dienst ist nicht eingerichtet."),
+            Some(h) => h.ask(what, Some(json!({}))).map_err(|e| (502, e)).and_then(|v| {
+                if v["ok"] == true { Ok(json!({"port": h.port, "path": v["path"], "secure": v["secure"]})) } else { Err((502, v["line"].as_str().unwrap_or("Ging nicht.").into())) }
+            }),
+        },
         (Method::Post, ["watches"]) => create(app, &body),
         (Method::Put, ["watches", id]) => change(app, id, &body),
         (Method::Delete, ["watches", id]) => {
@@ -206,6 +214,67 @@ fn apply(w: &mut Watch, b: &Value) -> Result<(), (u16, String)> {
     Ok(())
 }
 
+/// One press, one message.
+fn send(app: &App, id: &str, body: &Value) -> Answer {
+    let Some(hand) = &app.hand else { return no("Der Sende-Dienst ist nicht eingerichtet.") };
+    let id: u64 = id.parse().map_err(|_| (400, "Diese Anzeige kenne ich nicht.".to_string()))?;
+    // the button on the phone sends no words of its own
+    let ready = body["text"].is_null().then(|| {
+        let s = app.lock();
+        best(s.ads.values().filter(|a| a.id == id)).and_then(|a| s.offers(a).into_iter().find(|o| o.recommended)).map(|o| o.text)
+    }).flatten().unwrap_or_default();
+    let text = body["text"].as_str().unwrap_or(&ready).trim();
+    if !(3..=2000).contains(&text.chars().count()) {
+        return no("Die Nachricht ist leer oder zu lang.");
+    }
+    let dry = body["dry"] == true;
+    let now = when::now();
+    let (url, name) = {
+        let mut s = app.lock();
+        let Some(a) = best(s.ads.values().filter(|a| a.id == id)).cloned() else { return Err((404, "Diese Anzeige kenne ich nicht mehr.".into())) };
+        if a.sent.is_some() && body["again"] != true && !dry {
+            return Err((409, "Du hast hier schon geschrieben.".into()));
+        }
+        let ids: std::collections::HashSet<u64> = s.ads.values().filter(|a| a.sent.is_some_and(|t| now - t < 3600)).map(|a| a.id).collect();
+        if ids.len() >= crate::hand::PER_HOUR && !dry {
+            return Err((429, "Acht Nachrichten in einer Stunde sind genug, sonst sperrt Kleinanzeigen dein Konto. Kopieren geht weiter.".into()));
+        }
+        if !dry {
+            // before it goes out: a second press, or an answer that gets lost, must not send it twice
+            mark(&mut s, id, Some(now), text);
+        }
+        (a.url(), s.settings.name.clone())
+    };
+    let r = hand.ask("send", Some(json!({"url": url, "text": text, "name": name, "dry": dry})));
+    let Ok(v) = r else {
+        // it may be out: stays marked
+        return Err((502, "Keine Antwort vom Sende-Dienst. Schau bei Kleinanzeigen nach, ob die Nachricht raus ist.".into()));
+    };
+    let line = v["line"].as_str().unwrap_or("Ging nicht.").to_string();
+    if v["ok"] == true {
+        if !dry {
+            let mut s = app.lock();
+            for mut a in s.ads.values().filter(|a| a.id == id).cloned().collect::<Vec<_>>() {
+                a.status = "contacted".into();
+                s.put(a);
+            }
+        }
+        return Ok(json!({"sent": v["sent"], "line": line, "picture": v["picture"]}));
+    }
+    // it stopped before the button: nothing went out
+    if !dry && v["pressed"] == false {
+        mark(&mut app.lock(), id, None, "");
+    }
+    Err((if v["why"] == "login" { 401 } else { 502 }, line))
+}
+
+fn mark(s: &mut crate::state::State, id: u64, sent: Option<i64>, said: &str) {
+    for mut a in s.ads.values().filter(|a| a.id == id).cloned().collect::<Vec<_>>() {
+        (a.sent, a.said) = (sent, said.into());
+        s.put(a);
+    }
+}
+
 fn create(app: &App, body: &Value) -> Answer {
     let mut s = app.lock();
     if s.watches.len() >= 40 {
@@ -228,7 +297,7 @@ fn change(app: &App, id: &str, body: &Value) -> Answer {
     let id = new.id;
     let other_thing = new.query != old.query;
     if other_thing {
-        (new.learned, new.last) = (0, None);
+        (new.learned, new.last, new.created) = (0, None, crate::when::now());
     }
     if other_thing || new.category != old.category || (new.active && !old.active) {
         new.next = 0;

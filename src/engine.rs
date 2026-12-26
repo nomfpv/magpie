@@ -9,17 +9,30 @@ use std::time::Duration;
 
 /// Result pages read once per search to learn the prices.
 const LEARN_PAGES: u32 = 6;
+/// And later on the side, because more ads make better prices.
+const DEEP_PAGES: u32 = 24;
+/// So far back a look goes when more came in than one page holds: after a pause, a night without power, a busy hour.
+const BACK_PAGES: u32 = 8;
+/// Seconds between two questions that can wait: comparing a rare model, looking again at an ad already known.
+const SPARE: i64 = 12;
+const HOUR: i64 = 3600;
+/// From here on an ad is read at once.
+const HOT: f64 = 48.0;
 
 pub struct App {
     pub state: Mutex<State>,
     pub wake: Condvar,
     pub client: Mutex<Client>,
     pub push: Option<push::Door>,
+    pub hand: Option<crate::hand::Hand>,
 }
 
+#[derive(Debug)]
 enum Job {
     Newest(u32),
     Learn(u32, u32),
+    /// What does this very model cost elsewhere?
+    Compare(u32, u64, String),
     Detail(u32, u64, String),
 }
 
@@ -79,25 +92,52 @@ fn next(s: &State) -> Result<Job, i64> {
     if let Some(b) = s.blocked_until.filter(|b| *b > now) {
         return Err(b - now);
     }
-    let unread = |a: &&Ad| a.checked.is_none() && a.fits && a.score >= OK && !a.gone && a.status != "hidden" && now - a.t < 7 * 86_400;
-    let hot = s.ads.values().filter(unread).filter(|a| s.watch(a.watch).is_some_and(|w| w.active))
-        .max_by(|a, b| b.old_news.cmp(&a.old_news).then(a.score.total_cmp(&b.score)));
+    let mine = || s.ads.values().filter(|a| a.fits && !a.gone && a.status != "hidden" && s.watch(a.watch).is_some_and(|w| w.active));
+    let read = |a: &Ad| Ok(Job::Detail(a.watch, a.id, a.path.clone()));
+    let best = |old: bool| mine().filter(|a| a.checked.is_none() && a.score >= OK && a.old_news == old && now - a.t < 7 * 86_400).max_by(|a, b| a.score.total_cmp(&b.score));
+    // only who knows the prices can judge: a new search learns them in half a minute
+    if let Some(w) = s.watches.iter().find(|w| w.active && w.learned < LEARN_PAGES) {
+        return Ok(Job::Learn(w.id, w.learned + 1));
+    }
+    // a good price first, seconds count there; but a crowd of them must not keep us from looking
     let due = s.watches.iter().filter(|w| w.active && w.next <= now).min_by_key(|w| w.next);
-    // a good price first, seconds count there; a long list of old bargains must not hold up the news
-    if let Some(a) = hot.filter(|a| !a.old_news || due.is_none()) {
-        return Ok(Job::Detail(a.watch, a.id, a.path.clone()));
+    let promising = best(false);
+    if let Some(a) = promising.filter(|a| a.score >= HOT && due.is_none_or(|w| w.last.is_some() && now - w.next < 45)) {
+        return read(a);
     }
     if let Some(w) = due {
         return Ok(Job::Newest(w.id));
     }
-    if let Some(w) = s.watches.iter().find(|w| w.active && w.learned < LEARN_PAGES) {
+    if let Some(w) = s.watches.iter().filter(|w| w.active && w.learned < DEEP_PAGES).min_by_key(|w| w.learned) {
         return Ok(Job::Learn(w.id, w.learned + 1));
     }
-    Err(s.watches.iter().filter(|w| w.active).map(|w| w.next - now).min().unwrap_or(3600))
+    if let Some(a) = promising.or_else(|| best(true)) {
+        return read(a);
+    }
+    let wait = s.watches.iter().filter(|w| w.active).map(|w| w.next - now).min().unwrap_or(HOUR);
+    if now - s.spare < SPARE {
+        return Err(wait.min(SPARE - (now - s.spare)));
+    }
+    // a rare model at an ordinary price looks dear among ordinary things: ask what it costs elsewhere
+    let rare = mine().filter(|a| a.confidence < 0.45 && a.price.is_none_or(|p| p >= 20) && (!a.old_news && now - a.t < 86_400 || a.score >= OK))
+        .filter_map(|a| words::essence(&a.title, &a.text).filter(|e| s.asked.get(e).is_none_or(|t| now - t > 7 * 86_400)).map(|e| (a, e)))
+        .max_by_key(|(a, _)| a.t);
+    if let Some((a, e)) = rare {
+        return Ok(Job::Compare(a.watch, a.id, e));
+    }
+    // prices fall and nobody says so: ads that are nearly a bargain are read again, ever less often
+    let again = mine().filter(|a| a.status == "saved" || a.score >= 12.0 && now - a.t < 14 * 86_400)
+        .filter(|a| now >= a.checked.unwrap_or(a.t) + (a.checked.unwrap_or(a.t) - a.t).clamp(3 * HOUR, 48 * HOUR))
+        .max_by(|a, b| a.score.total_cmp(&b.score));
+    if let Some(a) = again {
+        return read(a);
+    }
+    Err(wait)
 }
 
 pub fn run(app: &App) {
     let mut day = when::day(when::now());
+    let trace = std::env::var_os("MAGPIE_TRACE").is_some();
     loop {
         let (job, query, category) = {
             let mut s = app.lock();
@@ -115,15 +155,25 @@ pub fn run(app: &App) {
                     continue;
                 }
             };
-            let (Job::Newest(w) | Job::Learn(w, _) | Job::Detail(w, ..)) = &job;
+            if matches!(job, Job::Compare(..) | Job::Detail(..)) {
+                s.spare = when::now();
+            }
+            let (Job::Newest(w) | Job::Learn(w, _) | Job::Compare(w, ..) | Job::Detail(w, ..)) = &job;
             let Some(w) = s.watch(*w) else { continue };
             (job, w.query.clone(), w.category)
         };
+        if trace {
+            eprintln!("{} {query}: {job:?}", when::now());
+        }
         let result = match job {
             Job::Newest(w) => look(app, w, &query, category),
             Job::Learn(w, page) => {
                 let r = app.client().search(&query, category, false, page);
                 r.map(|p| learn(app, w, page, p.ads, &query))
+            }
+            Job::Compare(w, id, model) => {
+                let r = app.client().search(&model, category, false, 1);
+                r.map(|p| compare(app, w, id, model, p.ads))
             }
             Job::Detail(w, id, path) => {
                 let r = app.client().detail(&path);
@@ -139,45 +189,94 @@ pub fn run(app: &App) {
     }
 }
 
-/// One look at the newest ads; at the second page too when more came in than one holds.
+/// One look at the newest ads: in turn with the owner's words, with others for the same thing, and along the whole
+/// shelf, where also those stand that nobody finds because of a typing error.
 fn look(app: &App, w: u32, query: &str, category: Option<u32>) -> Result<(), Trouble> {
-    let page = app.client().search(query, category, true, 1)?;
-    if newest(app, w, page.ads, query) {
-        let more = app.client().search(query, category, true, 2)?;
-        let mut s = app.lock();
-        if s.watch(w).is_some_and(|x| x.query == query) {
-            let fresh = s.take(w, more.ads, false);
-            decide_all(&mut s, w, fresh);
+    let (words, shelf, way, since) = {
+        let s = app.lock();
+        let Some(x) = s.watch(w) else { return Ok(()) };
+        let shelf = s.category(x).filter(|_| !x.crowded);
+        let mut ways: Vec<Option<String>> = words::phrasings(query).into_iter().map(Some).collect();
+        if shelf.is_some() {
+            ways.push(None);
+        }
+        let others = ways.len() - 1;
+        let way = if x.turn % 2 == 0 || others == 0 { 0 } else { 1 + (x.turn / 2) as usize % others };
+        // where the last look ended, also when that was before a restart
+        let seen = || s.ads.values().filter(|a| a.watch == w).map(|a| a.seen).max();
+        let since = s.looked.get(&(w, way)).copied().or_else(seen).unwrap_or(x.created);
+        (ways[way].clone(), shelf, way, since)
+    };
+    let started = when::now();
+    for page in 1..=BACK_PAGES {
+        let found = match &words {
+            Some(q) => app.client().search(q, category, true, page)?,
+            None => app.client().search("", shelf, true, page)?,
+        };
+        // the last one is the oldest; paid places are at the top
+        let oldest = found.ads.last().and_then(|a| a.t);
+        let more = found.ads.len() >= 20 && oldest.is_some_and(|t| t > since + 60 && t > started - 2 * 86_400);
+        if !newest(app, w, found.ads, query, page == 1, words.is_none()) || !more {
+            break;
         }
     }
+    let mut s = app.lock();
+    s.looked.insert((w, way), started);
+    drop(s);
     app.wake.notify_all();
     Ok(())
 }
 
-/// True when nothing on the page was known: there may be more behind it.
-fn newest(app: &App, w: u32, ads: Vec<Found>, query: &str) -> bool {
+/// False when the search was edited or removed while we were asking.
+fn newest(app: &App, w: u32, ads: Vec<Found>, query: &str, first: bool, shelf: bool) -> bool {
     let now = when::now();
     let mut s = app.lock();
     fine(&mut s);
-    // edited or removed while we were asking
-    let Some(x) = s.watch(w).filter(|x| x.query == query) else { return false };
-    let first = x.last.is_none() && x.learned == 0;
-    let missed = !first && ads.len() >= 20 && ads.iter().all(|a| !s.ads.contains_key(&(w, a.id)));
+    if s.watch(w).is_none_or(|x| x.query != query) {
+        return false;
+    }
     let mut times: Vec<i64> = ads.iter().filter_map(|a| a.t).collect();
     times.sort_unstable();
-    let fresh = s.take(w, ads, first);
+    // a paid place at the top may be weeks old
+    let times = &times[times.len() / 5..];
+    let span = times.last().zip(times.first()).map_or(HOUR, |(b, a)| b - a).max(30);
+    let fresh = s.take(w, ads);
     s.scanned();
+    let several = words::phrasings(query).len() > 1 || s.watch(w).is_some_and(|x| !x.crowded);
+    let active = s.watches.iter().filter(|w| w.active).count() as i64;
     let night = (1..6).contains(&when::hour(now));
-    if let Some(x) = s.watch_mut(w) {
+    if let Some(x) = s.watch_mut(w).filter(|_| first) {
         x.last = Some(now);
-        // about six new ads per look: a busy search every minute, a quiet one every few
-        let span = times.last().zip(times.first()).map_or(3600, |(b, a)| b - a).max(30);
-        x.every = (6 * span / times.len().max(1) as i64).clamp(60, 240) * if night { 2 } else { 1 };
+        x.turn = x.turn.wrapping_add(1);
+        if shelf {
+            // more comes in here than we could ever read
+            x.crowded = span < 60;
+        } else {
+            // about six new ads per look: a busy search every minute, a quiet one every few
+            x.every = (6 * span / times.len().max(1) as i64).clamp(60, 240) / if several { 2 } else { 1 } * if night { 2 } else { 1 };
+        }
+        // all searches share one slow pace; a third of it stays free for reading and comparing
+        x.every = x.every.max(30).max(10 * active);
         x.next = now + x.every;
     }
     decide_all(&mut s, w, fresh);
     s.rev += 1;
-    missed
+    true
+}
+
+/// More of the same model, and then another look at the one that made us ask.
+fn compare(app: &App, w: u32, id: u64, model: String, ads: Vec<Found>) {
+    let mut s = app.lock();
+    fine(&mut s);
+    let fresh = s.take(w, ads);
+    s.asked.insert(model.clone(), when::now());
+    let same: Vec<u64> = s.ads.values().filter(|a| a.watch == w && a.fits && !fresh.contains(&a.id) && (a.id == id || words::essence(&a.title, &a.text).as_ref() == Some(&model))).map(|a| a.id).collect();
+    for a in &same {
+        s.rate(w, *a);
+    }
+    decide_all(&mut s, w, fresh.into_iter().chain(same).collect());
+    drop(s);
+    app.wake.notify_all();
 }
 
 fn learn(app: &App, w: u32, page: u32, ads: Vec<Found>, query: &str) {
@@ -186,13 +285,16 @@ fn learn(app: &App, w: u32, page: u32, ads: Vec<Found>, query: &str) {
     if s.watch(w).is_none_or(|x| x.query != query) {
         return;
     }
-    let last = ads.len() < 20 || page >= LEARN_PAGES;
-    s.take(w, ads, true);
-    if last {
+    let end = ads.len() < 20;
+    s.take(w, ads);
+    if end || page == LEARN_PAGES || page == DEEP_PAGES {
+        // now that the prices are known: what came in just before the search was set up
         s.rate_all(w);
+        let news = s.ads.values().filter(|a| a.watch == w && !a.old_news).map(|a| a.id).collect();
+        decide_all(&mut s, w, news);
     }
     if let Some(x) = s.watch_mut(w) {
-        x.learned = if last { LEARN_PAGES } else { page };
+        x.learned = if end { DEEP_PAGES } else { page };
     }
     s.save();
 }
@@ -230,8 +332,7 @@ fn read(app: &App, w: u32, id: u64, r: Result<Detail, Trouble>) -> Result<(), Tr
         a.title = d.title;
     }
     if d.price.euro.is_some() {
-        a.price = d.price.euro;
-        a.vb = d.price.vb;
+        a.reprice(d.price.euro, d.price.vb);
     }
     if words::pickup_only(&a.text) {
         a.shipping = false;
@@ -268,9 +369,92 @@ fn decide(s: &mut State, mut a: Ad) {
         _ => matches!(a.grade(), "krass" | "gut"),
     };
     // what was there before the search is no news, unless it just got cheaper
-    let news = !a.old_news || a.old_price.is_some() && a.t > when::now() - 86_400;
+    let now = when::now();
+    let news = !a.old_news && now - a.t < 3 * 86_400 || a.dropped.is_some_and(|t| now - t < 86_400);
     if good && news && !a.alerted && !a.tell && !a.gone && a.status == "new" && a.risk < risk::HIGH && !s.told_before(&a) {
         a.tell = true;
         s.put(a);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::site::Price;
+    use crate::state::Watch;
+
+    fn found(id: u64, title: &str, price: u32, ago: i64) -> Found {
+        Found {
+            id, path: format!("/s-anzeige/x/{id}-175-1"), category: 175, title: title.into(), text: "Läuft einwandfrei, wegen Umzug abzugeben".into(),
+            price: Price { euro: Some(price), vb: false, free: false }, plz: "10115".into(), t: Some(when::now() - ago),
+            image: Some("https://img.kleinanzeigen.de/x".into()), ..Found::default()
+        }
+    }
+
+    fn job(s: &State) -> String {
+        match next(s) {
+            Ok(Job::Newest(_)) => "newest".into(),
+            Ok(Job::Learn(_, p)) => format!("learn {p}"),
+            Ok(Job::Compare(_, id, m)) => format!("compare {id} {m}"),
+            Ok(Job::Detail(_, id, _)) => format!("read {id}"),
+            Err(wait) => format!("wait {}", if wait > 60 { "long" } else { "short" }),
+        }
+    }
+
+    #[test]
+    fn what_comes_first() {
+        let dir = std::env::temp_dir().join(format!("magpie-engine-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut s = State::load(dir.clone()).unwrap();
+        s.settings.plz = "10117".into();
+        assert_eq!(job(&s), "wait long");
+        let w = s.add_watch(Watch { query: "fernseher 55".into(), radius_km: Some(50), ..Watch::default() });
+        assert_eq!(job(&s), "learn 1");
+        s.watch_mut(w).unwrap().learned = LEARN_PAGES;
+        assert_eq!(job(&s), "newest");
+        let now = when::now();
+        let x = s.watch_mut(w).unwrap();
+        (x.last, x.next) = (Some(now), now + 500);
+        assert_eq!(job(&s), "learn 7");
+        s.watch_mut(w).unwrap().learned = DEEP_PAGES;
+        assert_eq!(job(&s), "wait long");
+
+        s.take(w, (0..40).map(|i| found(100 + i, "Samsung Fernseher 55 Zoll", 300 + i as u32 * 4, 40 * 86_400)).collect());
+        // a steal is read at once, even when a look is just due; one that is long due goes first
+        let fresh = s.take(w, vec![found(1, "Samsung Fernseher 55 Zoll", 120, 60)]);
+        decide_all(&mut s, w, fresh);
+        assert!(!s.ads[&(w, 1)].tell, "told before its page was read");
+        s.watch_mut(w).unwrap().next = now - 10;
+        assert_eq!(job(&s), "read 1");
+        s.watch_mut(w).unwrap().next = now - 100;
+        assert_eq!(job(&s), "newest");
+        s.watch_mut(w).unwrap().next = now + 500;
+        let mut a = s.ads[&(w, 1)].clone();
+        a.checked = Some(now);
+        decide(&mut s, a);
+        assert!(s.ads[&(w, 1)].tell);
+
+        // a rare model: asked for once
+        s.take(w, vec![found(2, "LG Fernseher OLED55G45LW 55 Zoll", 700, 60)]);
+        assert_eq!(job(&s), "compare 2 lg oled55g45lw");
+        s.asked.insert("lg oled55g45lw".into(), now);
+        assert_eq!(job(&s), "wait long");
+        s.spare = now;
+
+        // an old ad, a little cheap, is looked at again after a while; when it got cheaper that is news
+        s.take(w, vec![found(3, "Samsung Fernseher 55 Zoll", 320, 6 * HOUR)]);
+        assert!(s.ads[&(w, 3)].old_news && s.ads[&(w, 3)].score >= 12.0, "{}", s.ads[&(w, 3)].score);
+        assert_eq!(job(&s), "wait short", "{} {}", s.ads[&(w, 3)].score, s.ads[&(w, 3)].fair.unwrap());
+        s.spare = 0;
+        assert_eq!(job(&s), "read 3");
+        let mut a = s.ads[&(w, 3)].clone();
+        a.reprice(Some(110), false);
+        a.checked = Some(now);
+        s.ads.insert((w, 3), a);
+        s.rate(w, 3);
+        let a = s.ads[&(w, 3)].clone();
+        decide(&mut s, a);
+        assert!(s.ads[&(w, 3)].tell && s.ads[&(w, 3)].old_price == Some(320));
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

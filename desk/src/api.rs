@@ -93,6 +93,8 @@ pub struct Watch {
     pub market: Option<Market>,
     pub today: i64,
     pub hits: i64,
+    /// Cheap ones nobody has looked at yet.
+    pub waiting: i64,
     pub sweep: Option<Sweep>,
 }
 
@@ -173,6 +175,8 @@ pub struct Deal {
     pub offers: Vec<Offer>,
     pub similar: Vec<Similar>,
     pub ai: Option<Look>,
+    /// In one line, what puts it where it is.
+    pub why: String,
     /// Cheap so far, but the model has not seen it yet. Set here, not by the server.
     #[serde(skip)]
     pub pending: bool,
@@ -367,7 +371,7 @@ impl Deal {
 
     /// No praise before somebody has looked.
     pub fn rank(&self) -> f64 {
-        self.score.unwrap_or(0.) * if self.pending { 0.5 } else { 1. }
+        if self.pending { self.score.unwrap_or(0.) / 2. - 100. } else { self.score.unwrap_or(0.) }
     }
 
     /// What such a thing usually costs. Where there is little to compare with, the model knows better.

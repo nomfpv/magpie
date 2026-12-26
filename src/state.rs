@@ -229,6 +229,8 @@ pub struct State {
     last_id: u32,
     pub ads: HashMap<(u32, u64), Ad>,
     pub markets: HashMap<u32, Market>,
+    /// The same with those that do not say whether they are 4K, for judging just them: most have none and cost far less.
+    vague: HashMap<u32, Market>,
     pub rev: u64,
     dir: PathBuf,
     log: Option<fs::File>,
@@ -236,6 +238,8 @@ pub struct State {
     pub blocked_until: Option<i64>,
     pub refusals: u32,
     pub offline: bool,
+    /// Somebody takes a second look at the moment; what is still waiting for it is no deal yet.
+    pub judged: bool,
     /// Local day and how often we looked on it.
     scans: (i64, u32),
     /// Models whose prices we asked for, and when.
@@ -260,9 +264,9 @@ impl State {
             Err(e) => return Err(e),
         };
         let mut s = State {
-            settings: saved.settings, watches: saved.watches, last_id: saved.last_id, ads: HashMap::new(), markets: HashMap::new(),
+            settings: saved.settings, watches: saved.watches, last_id: saved.last_id, ads: HashMap::new(), markets: HashMap::new(), vague: HashMap::new(),
             // higher than anything an open page has seen before a restart
-            rev: when::now() as u64, dir, log: None, last_scan: None, blocked_until: None, refusals: 0, offline: false, scans: (0, 0),
+            rev: when::now() as u64, dir, log: None, last_scan: None, blocked_until: None, refusals: 0, offline: false, judged: false, scans: (0, 0),
             asked: HashMap::new(), looked: HashMap::new(), spare: 0, spares: 0, typos: HashMap::new(), sweep: HashMap::new(),
         };
         // a half-written last line (power cut) is skipped
@@ -359,6 +363,7 @@ impl State {
     pub fn remove_watch(&mut self, id: u32) {
         self.watches.retain(|w| w.id != id);
         self.markets.remove(&id);
+        self.vague.remove(&id);
         self.save();
         self.forget(id);
     }
@@ -388,8 +393,14 @@ impl State {
     pub fn learn(&mut self, id: u32) {
         let Some(w) = self.watch(id) else { return };
         let main = w.category.or_else(|| most(self.ads.values().filter(|a| a.watch == id).map(|a| a.category)));
-        let m = Market::of(self.ads.values().filter(|a| a.watch == id).filter_map(|a| Self::sample(w, a, main)).collect());
-        self.markets.insert(id, m);
+        let (vague, sure): (Vec<_>, Vec<_>) = self.ads.values().filter(|a| a.watch == id).filter_map(|a| Some((vague(w, a), Self::sample(w, a, main)?))).partition(|x| x.0);
+        let samples = |all: &[(bool, Sample)]| all.iter().map(|x| x.1.clone()).collect::<Vec<_>>();
+        let mut both = samples(&vague);
+        if w.must.iter().any(|m| is_4k(m)) {
+            both.extend(samples(&sure));
+        }
+        self.markets.insert(id, Market::of(sure.into_iter().map(|x| x.1).collect()));
+        self.vague.insert(id, Market::of(both));
     }
 
     /// The shelf the thing usually stands on: chosen, or where more than half of the ads are.
@@ -469,9 +480,14 @@ impl State {
         }
         // first all prices, then the verdicts: the ads of one page know each other
         for ad in fresh.iter().chain(&known) {
-            let s = self.watch(id).zip(self.ads.get(&(id, *ad))).and_then(|(w, a)| Self::sample(w, a, self.category(w)));
-            if let Some(s) = s {
-                self.markets.entry(id).or_default().add(s);
+            let s = self.watch(id).zip(self.ads.get(&(id, *ad))).and_then(|(w, a)| Some((Self::sample(w, a, self.category(w))?, sharp_only(w, a), vague(w, a))));
+            if let Some((s, sharp, vague)) = s {
+                if sharp {
+                    self.vague.entry(id).or_default().add(s.clone());
+                }
+                if !vague {
+                    self.markets.entry(id).or_default().add(s);
+                }
             }
         }
         for ad in &fresh {
@@ -520,7 +536,7 @@ impl State {
             },
         };
         let me = Sample::new(a.id, &a.title, &a.text, a.category, asked.unwrap_or(0), a.t, a.broken(), worth::is_screen(a.category, &w.query));
-        let market = self.markets.get(&id);
+        let market = if vague(w, &a) && !ai.as_ref().is_some_and(eye::Look::confirms) { self.vague.get(&id) } else { self.markets.get(&id) };
         let mut guess = market.and_then(|m| m.worth(&me, now));
         // games, docks and brushes stand on another shelf and cost a fraction of the thing
         let main = self.category(w).filter(|c| *c != a.category);
@@ -611,6 +627,13 @@ impl State {
                 a.reasons.push((false, format!("Frag nach: {}", l.ask)));
             }
         }
+        // must be 4K, but nothing says so: then only the second look can vouch for it
+        if a.checked.is_some() && a.fits && self.watch(id).is_some_and(|w| sharp_only(w, &a)) && words::uhd(&a.title, &a.text).is_none() {
+            a.reasons.push((false, "4K steht nirgends".into()));
+            if self.seen(&a).is_some_and(|l| l.points.is_none_or(|p| p < 7)) {
+                a.score = a.score.min(25.0);
+            }
+        }
         self.put(a);
     }
 
@@ -654,40 +677,88 @@ impl State {
             "image": a.image, "fair": whole(a.fair), "low": whole(a.low), "high": whole(a.high), "off": off, "score": a.score.round() as u32,
             "grade": a.grade(), "basis": a.basis.round() as u32, "confidence": a.confidence, "risk": a.risk,
             "risk_level": if a.risk >= risk::HIGH { "high" } else if a.risk >= risk::WATCH { "watch" } else { "low" },
-            "reasons": reasons, "seller": a.seller, "status": a.status, "sent": a.sent, "said": a.said, "gone": a.gone, "out": a.out, "alerted": a.alerted, "news": a.alerted || a.tell, "offers": offers, "similar": similar,
+            "reasons": reasons, "seller": a.seller, "status": a.status, "sent": a.sent, "said": a.said, "gone": a.gone, "out": a.out, "alerted": a.alerted, "news": a.alerted || a.tell, "why": self.why(a), "offers": offers, "similar": similar,
         });
         v["ai"] = self.seen(a).map(|l| json!({"verdict": l.verdict, "problem": l.problem, "line": l.line, "ask": l.ask, "by": eye::name(&l.by), "points": l.points, "used": l.used})).into();
         v
     }
 
     /// Far below what it usually costs, still to be had, and whoever takes the second look has seen it.
-    fn gem(&self, a: &Ad, judged: bool) -> bool {
-        a.grade() == "krass" && a.status != "hidden" && !a.gone && a.risk < risk::HIGH && (!judged || self.seen(a).is_some())
+    fn gem(&self, a: &Ad) -> bool {
+        a.grade() == "krass" && a.status != "hidden" && !a.gone && a.risk < risk::HIGH && (!self.judged || self.seen(a).is_some())
     }
 
-    pub fn gems(&self, judged: bool) -> usize {
-        self.ads.values().filter(|a| self.gem(a, judged)).map(|a| a.id).collect::<HashSet<_>>().len()
+    /// Belongs on the list of deals. With a second look that is only what it found good: "cheap" alone is mostly old stuff.
+    fn listed(&self, a: &Ad) -> bool {
+        a.fits && a.score >= OK && a.status != "hidden" && !a.gone && (!self.judged || self.seen(a).is_some_and(|l| l.points.is_none_or(|p| p >= 6)))
     }
 
-    /// `judged`: somebody takes a second look; what is still waiting for it counts half.
-    pub fn deals(&self, watch: Option<u32>, view: &str, best: bool, judged: bool, limit: usize) -> Value {
+    /// Looks like a deal, but nobody has looked at it yet.
+    fn waits(&self, a: &Ad) -> bool {
+        self.judged && a.fits && a.score >= OK && a.status != "hidden" && !a.gone && self.seen(a).is_none()
+    }
+
+    /// How far up the list. What nobody has looked at comes after everything that somebody has.
+    fn rank(&self, a: &Ad) -> f64 {
+        if self.judged && a.out.is_none() && self.seen(a).is_none() { a.score / 2.0 - 100.0 } else { a.score }
+    }
+
+    /// In one line: what puts it where it is.
+    fn why(&self, a: &Ad) -> String {
+        let look = self.seen(a);
+        // the same choice as on the page: where there is little to compare with, the model knows better
+        let usual = look.and_then(|l| l.used).filter(|_| a.confidence < 0.4).map(f64::from).or(a.fair);
+        let mut out = Vec::new();
+        match look.and_then(|l| l.points) {
+            Some(p) => out.push(format!("KI {p} von 10")),
+            None if self.judged && look.is_none() => out.push("noch nicht von der KI geprüft".into()),
+            None => {}
+        }
+        if let Some((p, u)) = a.price.or(a.free.then_some(0)).map(f64::from).zip(usual) {
+            out.push(if p < 0.95 * u { format!("{:.0} € ({:.0} %) unter üblich", u - p, 100.0 * (u - p) / u) } else { "normaler Preis".into() });
+        }
+        if a.risk >= risk::WATCH {
+            out.push("beim Verkäufer genau hinsehen".into());
+        }
+        out.join(" · ")
+    }
+
+    pub fn gems(&self) -> usize {
+        self.ads.values().filter(|a| self.gem(a)).map(|a| a.id).collect::<HashSet<_>>().len()
+    }
+
+    pub fn deals(&self, watch: Option<u32>, view: &str, best: bool, limit: usize) -> Value {
         let now = when::now();
         let wanted = |a: &&Ad| match view {
             "saved" => matches!(a.status.as_str(), "saved" | "contacted"),
-            "krass" => self.gem(a, judged),
+            "krass" => self.gem(a),
+            "top" => a.fits && a.status != "hidden" && !a.gone && a.risk < risk::HIGH && (a.price.is_some() || a.free),
             "all" => a.fits && a.status != "hidden",
             // what a rule threw out although the price is low: to see that nothing good is among it
             "out" => a.out.is_some() && !a.wanted && !a.gone && a.status != "hidden" && now - a.t < 7 * 86_400
                 && (a.out.as_ref().is_some_and(|o| o.starts_with(eye::SAYS)) || a.fair.zip(a.price).is_some_and(|(f, p)| (0.2 * f..0.7 * f).contains(&f64::from(p)))),
-            _ => a.fits && a.score >= OK && a.status != "hidden" && !a.gone,
+            _ => self.listed(a),
         };
         let mut v: Vec<&Ad> = self.ads.values().filter(|a| watch.is_none_or(|w| w == a.watch)).filter(wanted).collect();
         v.sort_by_key(|a| (std::cmp::Reverse(a.t), std::cmp::Reverse(a.id), a.watch));
         // one ad found by two searches is one deal
         let mut seen = HashSet::new();
-        let rank = |a: &Ad| if judged && a.out.is_none() && self.seen(a).is_none() { a.score / 2.0 } else { a.score };
         if best {
-            v.sort_by(|a, b| rank(b).total_cmp(&rank(a)));
+            v.sort_by(|a, b| self.rank(b).total_cmp(&self.rank(a)));
+        }
+        let mut limit = limit;
+        if view == "top" {
+            // a doubtful seller has to be much better to get up here; equals are parted by points, then by what is saved
+            let key = |a: &Ad| {
+                let points = self.seen(a).and_then(|l| l.points).unwrap_or(0);
+                let saved = a.price.zip(a.fair).map_or(0.0, |(p, f)| 1.0 - f64::from(p) / f);
+                self.rank(a) - if a.risk >= risk::WATCH { 30.0 } else { 0.0 } + f64::from(points) / 10.0 + saved / 10.0
+            };
+            v.sort_by(|a, b| key(b).total_cmp(&key(a)));
+            // the same thing put in twice takes one place only
+            let mut titles = HashSet::new();
+            v.retain(|a| titles.insert((words::tokens(&a.title), a.price, &a.plz)));
+            limit = limit.min(3);
         }
         v.retain(|a| seen.insert(a.id));
         json!({"deals": v.into_iter().take(limit).map(|a| self.deal(a)).collect::<Vec<_>>()})
@@ -698,17 +769,18 @@ impl State {
         let m = self.markets.get(&w.id).unwrap_or(&empty);
         let shelves = shelves(m.samples.iter().map(|s| s.category));
         let day = when::day(when::now());
-        let (mut today, mut hits) = (0, 0);
+        let (mut today, mut hits, mut waiting) = (0, 0, 0);
         for a in self.ads.values().filter(|a| a.watch == w.id && a.fits) {
             today += u32::from(when::day(a.t) == day);
-            hits += u32::from(a.score >= OK && !a.gone && a.status != "hidden");
+            hits += u32::from(self.listed(a));
+            waiting += u32::from(self.waits(a));
         }
         let market = m.overview(self.category(w)).map(|(n, median, low, high, all)| json!({"n": n, "median": median, "low": low, "high": high, "hist": hist(&all)}));
         json!({
             "id": w.id, "name": w.name, "query": w.query, "active": w.active, "must": w.must, "not": w.not, "price_min": w.price_min, "price_max": w.price_max,
             "radius_km": w.radius_km, "shipping": w.shipping, "defects": w.defects, "commercial": w.commercial, "level": w.level, "wish": w.wish,
             "category": w.category.map(|c| json!({"id": c, "name": category_name(c)})), "categories": shelves, "every_s": w.every, "last_scan": w.last,
-            "next_scan": w.active.then_some(w.next), "learning": m.samples.len() < LEARNED, "error": null, "market": market, "today": today, "hits": hits,
+            "next_scan": w.active.then_some(w.next), "learning": m.samples.len() < LEARNED, "error": null, "market": market, "today": today, "hits": hits, "waiting": waiting,
             "created": w.created, "swept": (w.swept > 0).then_some(w.swept),
             "sweep": self.sweep.get(&w.id).filter(|x| x.step().is_some() && x.places > 0).map(|x| json!({"places": x.places, "left": x.left(), "read": x.read})),
         })
@@ -728,7 +800,7 @@ impl State {
         let scans = if self.scans.0 == day { self.scans.1 } else { 0 };
         let ads = self.ads.values().filter(|a| when::day(a.seen) == day).count();
         json!({
-            "now": now, "rev": self.rev,
+            "now": now, "rev": self.rev, "krass": self.gems(),
             "status": {"state": state, "line": line, "last_scan": self.last_scan, "next_scan": next, "scans_today": scans, "ads_today": ads,
                 "blocked_until": self.blocked_until.filter(|b| *b > now)},
             "settings": self.settings, "watches": self.watches.iter().map(|w| self.watch_view(w)).collect::<Vec<_>>(),
@@ -752,6 +824,20 @@ fn no_thing(c: u32) -> bool {
     matches!(c, 102..=125 | 195..=208 | 211 | 216 | 220 | 226 | 231 | 233 | 235..=239 | 270 | 271 | 274..=277 | 280 | 288..=298 | 305)
 }
 
+/// "4K" among the words that must be there: a television hardly ever says that it has none, so its model is asked.
+fn sharp_only(w: &Watch, a: &Ad) -> bool {
+    a.category == 175 && w.must.iter().any(|m| is_4k(m))
+}
+
+/// Must be 4K, and does not say that it is.
+fn vague(w: &Watch, a: &Ad) -> bool {
+    sharp_only(w, a) && words::uhd(&a.title, &a.text) != Some(true)
+}
+
+fn is_4k(word: &str) -> bool {
+    matches!(word.to_lowercase().as_str(), "4k" | "uhd")
+}
+
 /// Searched, rented out, an accessory, another version, or a car that happens to have "5" and "PS".
 fn something_else(w: &Watch, a: &Ad, main: Option<u32>) -> Option<String> {
     if a.wanted || words::wanted(&a.title) {
@@ -762,6 +848,12 @@ fn something_else(w: &Watch, a: &Ad, main: Option<u32>) -> Option<String> {
     }
     if let Some(part) = words::accessory(&a.title, &w.query) {
         return Some(format!("Nur Zubehör oder ein Teil („{part}“)"));
+    }
+    if let Some(other) = words::neighbour(&a.title, &w.query) {
+        return Some(format!("Etwas anderes („{other}“)"));
+    }
+    if sharp_only(w, a) && words::uhd(&a.title, &a.text) == Some(false) {
+        return Some("Kein 4K".into());
     }
     if words::part_for(&a.text, &w.query) {
         return Some("Nur Zubehör oder ein Teil, sagt der Text".into());
@@ -821,8 +913,14 @@ fn fits(w: &Watch, a: &Ad, km: Option<u32>, main: Option<u32>) -> Result<f64, St
     let mut all = words::tokens(&format!("{} {} {}", a.title, a.text, form.join(" ")));
     all.iter_mut().filter(|w| w.ends_with("raeder")).for_each(|w| w.replace_range(w.len() - 6.., "rad"));
     let glued = all.concat();
+    let title = words::tokens(&a.title);
     // several words forbid only when all of them are there
-    if let Some(n) = w.not.iter().find(|n| { let n = words::tokens(n); !n.is_empty() && n.iter().all(|x| all.contains(x)) }) {
+    if let Some(n) = w.not.iter().find(|n| {
+        // "titel:mtb": sellers tell in the text what else they ride
+        let (n, place) = n.strip_prefix("titel:").map_or((n.as_str(), &all), |n| (n, &title));
+        let n = words::tokens(n);
+        !n.is_empty() && n.iter().all(|x| place.contains(x))
+    }) {
         return Err(format!("Enthält „{n}“"));
     }
     let screen = worth::is_screen(a.category, &w.query);
@@ -839,7 +937,7 @@ fn fits(w: &Watch, a: &Ad, km: Option<u32>, main: Option<u32>) -> Result<f64, St
     // "Fernseher" on the television shelf needs no such word in the ad
     let given = |q: &str| main == Some(a.category) && !words::synonyms(q).is_empty() && !words::electric(q);
     let lacks = |way: &Vec<String>| way.iter().filter(|q| !matches!(q.as_str(), "zoll" | "gb" | "und" | "mit" | "fuer") && !given(q) && !there(q)).count();
-    let missing = words::ways(&w.query, at_home).iter().map(lacks).min().unwrap_or(0) + w.must.iter().filter(|m| !there(m)).count();
+    let missing = words::ways(&w.query, at_home).iter().map(lacks).min().unwrap_or(0) + w.must.iter().filter(|m| !(is_4k(m) && a.category == 175) && !there(m)).count();
     if missing > 0 && a.checked.is_some() {
         return Err("Deine Suchwörter fehlen".into());
     }
@@ -907,6 +1005,29 @@ mod tests {
     }
 
     #[test]
+    fn what_does_not_say_4k_is_compared_with_its_like() {
+        let dir = std::env::temp_dir().join(format!("magpie-sharp-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let mut s = State::load(dir.clone()).unwrap();
+        let id = s.add_watch(Watch { query: "fernseher".into(), must: vec!["4K".into()], ..Watch::default() });
+        let mut page: Vec<_> = (0..20).map(|i| found(100 + i, "LG Fernseher 55 Zoll 4K", 300 + i as u32)).collect();
+        page.extend((0..40).map(|i| found(200 + i, "LG Fernseher 55 Zoll", 80 + i as u32)));
+        page.push(found(1, "LG Fernseher 55 Zoll Full HD", 60));
+        for again in [false, true] {
+            if again {
+                s.learn(id);
+                s.rate_all(id);
+            } else {
+                s.take(id, page.clone(), false);
+            }
+            let fair = |ad| s.ads[&(id, ad)].fair.unwrap();
+            assert_eq!((s.markets[&id].samples.len(), s.vague[&id].samples.len()), (20, 60));
+            assert!(fair(105) > 250.0 && fair(205) < 200.0, "{} {}", fair(105), fair(205));
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn from_page_to_verdict_and_back_from_disk() {
         let dir = std::env::temp_dir().join(format!("magpie-test-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
@@ -930,7 +1051,7 @@ mod tests {
         drop(s);
         let s = State::load(dir.clone()).unwrap();
         assert_eq!((s.ads.len(), s.settings.name.as_str(), grade(&s, 110)), (34, "Alex", "krass"));
-        assert_eq!(s.deals(None, "deals", false, false, 9)["deals"].as_array().unwrap().len(), 2);
+        assert_eq!(s.deals(None, "deals", false, 9)["deals"].as_array().unwrap().len(), 2);
         fs::remove_dir_all(dir).unwrap();
     }
 }

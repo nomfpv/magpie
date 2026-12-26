@@ -247,6 +247,22 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--bone); width: 
 .row[data-g="gut"] .off, .row[data-g="gut"] .grade, .hero[data-g="gut"] .off, .hero[data-g="gut"] .score b { color: #7fd3c6; }
 .row[data-g="ok"] .off { color: var(--bone); }
 
+/* the three best */
+.top3 { position: sticky; top: 0; z-index: 2; padding: 10px 8px 8px; background: var(--panel); border-bottom: 1px solid var(--line-2); box-shadow: 0 10px 18px -14px #000; }
+.top3 h2 { font-size: 13px; font-weight: 600; color: var(--soft); padding: 0 8px 6px; }
+.top3 ol { list-style: none; margin: 0; padding: 0; display: grid; gap: 2px; }
+.best { display: grid; grid-template-columns: 20px 64px minmax(0, 1fr) auto; gap: 12px; align-items: center; padding: 6px 10px 6px 8px; border: 1px solid transparent; border-radius: 7px; }
+.best:hover, .best[aria-current] { background: var(--raised); }
+.best[aria-current] { border-color: #474e57; }
+.best .thumb { width: 64px; height: 52px; }
+.place-no { font: 500 18px/1 var(--mono); color: var(--dim); text-align: center; }
+li:first-child > .best .place-no { background: var(--iris); -webkit-background-clip: text; background-clip: text; color: transparent; }
+.best-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 550; }
+.best-why { font: 12px/1.4 var(--mono); color: #7fd3c6; }
+.best .says { -webkit-line-clamp: 1; }
+.best .cost { min-width: 74px; }
+@media (max-height: 760px) { .top3 { position: static; } }
+
 .empty { padding: 48px 28px; display: flex; flex-direction: column; align-items: center; gap: 10px; text-align: center; color: var(--dim); }
 .empty h2 { font-size: 16px; color: var(--bone); font-weight: 600; }
 .empty p { max-width: 40ch; }
@@ -500,6 +516,14 @@ details[open] summary .icon { transform: rotate(90deg); }
   .verdict { margin: 0 0 0 auto; }
   .meta { flex-wrap: wrap; row-gap: 0; }
   .pill { min-height: 44px; }
+
+  .top3 { position: static; background: none; box-shadow: none; padding: 10px 8px 12px; }
+  .best { grid-template-columns: 16px 56px minmax(0, 1fr) auto; gap: 10px; padding: 8px 6px; align-items: start; }
+  .best .thumb { grid-area: auto; width: 56px; height: 56px; }
+  .best .what { grid-area: auto; }
+  .best .cost { grid-area: auto; flex-flow: column; align-items: flex-end; min-width: 0; }
+  .best .place-no { padding-top: 18px; }
+  .best .says { -webkit-line-clamp: 3; }
 
   .insp-scroll { padding: 8px 14px 0; gap: 14px; }
   .insp-scroll::after { display: none; }

@@ -78,6 +78,8 @@ impl Server {
                 "ai": {"able": true, "who": "mistral", "eyes": [{"id": "mistral", "name": "Mistral 5 Flash", "ready": true, "missing": null}, {"id": "sonnet", "name": "Claude Sonnet 5.6", "ready": false, "missing": "Schlüssel fehlt"}], "line": null},
                 "krass": 1, "watches": [{"id": 1, "name": "Fernseher", "query": "fernseher", "active": true, "hits": 3, "sweep": {"places": 4, "left": 3, "read": 1200}}]}),
             "/api/account" => json!({"able": true, "login": true, "window": false}),
+            p if p.contains("watch=1&view=top") => json!({ "deals": [self.deals[1]] }),
+            p if p.contains("view=top") => json!({ "deals": [] }),
             p if p.starts_with("/api/deals?") && p.contains("view=krass&order=best") => json!({ "deals": [self.deals[2]] }),
             p if p.starts_with("/api/deals?") => json!({ "deals": self.deals }),
             _ => json!({ "deal": self.deals[0] }),
@@ -207,7 +209,14 @@ fn the_very_best_have_a_view_of_their_own(cx: &mut TestAppContext) {
     cx.update(|cx| main.update(cx, |m, cx| m.go(Base::Watch(1), cx)));
     d.settle(cx);
     d.wait(1, cx);
-    assert_eq!(d.main.read_with(cx, |m, _| m.shown.len()), 3);
+    // the best one of this search stands above and not in the list again
+    assert_eq!(d.main.read_with(cx, |m, _| (m.top.len(), m.shown.len(), m.selected)), (1, 2, Some(2)));
+    d.press("j", cx);
+    assert_eq!(d.selected(cx), Some(1), "from there on into the list");
+    d.press("k", cx);
+    assert_eq!(d.selected(cx), Some(2));
+    d.press("x", cx);
+    assert_eq!(d.main.read_with(cx, |m, _| m.top.len()), 0);
 }
 
 #[gpui_kit::test]

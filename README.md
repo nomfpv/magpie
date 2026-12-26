@@ -27,6 +27,7 @@
 - Looks under other names as well ("PS5" is a PlayStation 5, a "Couch" is a sofa, a "Pedelec" is an e-bike), and through the whole category
 - Asks for wrong spellings, too. The site finds only what is written, so nobody else sees the "Fehrnseher" or the "Playstaion 5"
 - Goes through everything that already stands near you, state by state, and again twice a day: the best one may be weeks old, and a price that fell stands nowhere at the top
+- The three best stand on top of every search, each with the reason why
 - *Krasse Deals* shows only the very best of all searches; if you like, the phone rings for nothing else
 - Looks again at good ones that were reserved, and tells you when they are free again
 - *Aussortiert* shows what was cheap but broke a rule, and which one, so you can see that nothing good got lost
@@ -43,6 +44,7 @@
 - Asks on its own what a rare model usually costs
 - Reads the small print: a weak battery lowers the price, a broken screen rules the ad out
 - Tells the thing from its parts: a dock is no laptop, a controller no console
+- Must it be "4K", then it knows the models that have it, and compares them only with each other
 
 </details>
 
@@ -61,6 +63,7 @@
 - Reads the text and sees the photos of each deal before you are told: a projector screen is no TV, and that line on the panel is a crack
 - Says in a sentence what the thing is and whether it is worth it, and what to ask the seller
 - Gives 0 to 10 points for how strong the offer is for you. An old set for 15 € is cheap, but no bargain
+- With it switched on, the list of deals shows only what it found good. What still waits for its look stands under *Alle*
 - Where there is hardly anything to compare with, its word counts for more than the numbers
 - Knows what matters to you, if you write it down: "no burn-in", "low step, for someone of 1.80 m"
 - Only what is certain takes an ad off the list, and then it is found under *Aussortiert*

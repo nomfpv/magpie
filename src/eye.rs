@@ -641,7 +641,7 @@ mod tests {
         assert_eq!(see(&mut s, &form("no", "scam", true)), (true, false, true));
         assert_eq!(see(&mut s, &form("no", "broken", true)), (false, false, false));
         assert_eq!(see(&mut s, PART), (false, false, false));
-        let out = s.deals(Some(w), "out", false, true, 9);
+        let out = s.deals(Some(w), "out", false, 9);
         assert_eq!((out["deals"][0]["out"].as_str(), out["deals"][0]["ai"]["problem"].as_str()), (Some("KI: Das ist eine Leinwand, kein Fernseher."), Some("other_thing")));
 
         // cheaper now: an ad like new, and the old look counts no more
@@ -680,7 +680,11 @@ mod tests {
     fn the_very_best() {
         let (mut s, w, dir) = state("gems");
         s.rate(w, 1);
-        assert_eq!((s.gems(false), s.gems(true)), (1, 0), "nobody has looked at it yet");
+        let unjudged = s.gems();
+        s.judged = true;
+        assert_eq!((unjudged, s.gems()), (1, 0), "nobody has looked at it yet");
+        assert!(s.deals(None, "deals", true, 9)["deals"].as_array().unwrap().is_empty());
+        assert_eq!(s.deals(None, "top", true, 9)["deals"].as_array().unwrap().len(), 3);
         let see = |s: &mut State, points: u8| {
             let a = s.ads.get_mut(&(w, 1)).unwrap();
             // stood there long before the search
@@ -692,8 +696,11 @@ mod tests {
             s.ads[&(w, 1)].tell
         };
         assert!(see(&mut s, 9), "a steal is news whenever it came in");
-        assert_eq!((s.gems(true), s.deals(None, "krass", true, true, 9)["deals"].as_array().unwrap().len()), (1, 1));
-        assert!(!see(&mut s, 6) && s.gems(true) == 0);
+        assert_eq!((s.gems(), s.deals(None, "krass", true, 9)["deals"].as_array().unwrap().len()), (1, 1));
+        let top = s.deals(None, "top", true, 9);
+        assert_eq!(top["deals"][0]["id"], 1);
+        assert!(top["deals"][0]["why"].as_str().unwrap().contains("KI 9 von 10"), "{}", top["deals"][0]["why"]);
+        assert!(!see(&mut s, 6) && s.gems() == 0);
         // the phone only for the very best: a good one stays silent
         s.settings.only_krass = true;
         assert!(see(&mut s, 9));

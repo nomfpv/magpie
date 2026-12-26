@@ -182,6 +182,7 @@ pub fn run(app: &App) {
     loop {
         let (job, query, category) = {
             let mut s = app.lock();
+            s.judged = app.judged(&s);
             let today = when::day(when::now());
             if today != day {
                 day = today;

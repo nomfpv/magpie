@@ -410,6 +410,80 @@ pub fn without_denied<'a>(title: &'a str, query: &str) -> &'a str {
     cut.and_then(|i| title.get(..i)).unwrap_or(title)
 }
 
+/// Other things that stand on the same shelf and need no accessory's name: a projector among televisions, a scooter among
+/// e-bikes. Whichever is named first is what the ad is about: "Sony TV mit Soundbar" is a television.
+pub fn neighbour(title: &str, query: &str) -> Option<&'static str> {
+    const TV: &[&str] = &["fernseher", "tv", "smarttv", "fernsehgeraet", "fernsehen", "flachbildfernseher", "flachbildschirm", "television", "bravia", "viera"];
+    const NOT_TV: &[&str] = &["beamer", "projektor", "projector", "leinwand", "soundbar", "receiver", "reseiver", "lightstrip", "lightstrips", "antenne", "satellitenantenne", "videomischpult", "recorder", "player",
+        "streamingbox", "metallabdeckung", "platinen", "lautsprecher", "heimkinosystem", "handys", "subwoofer", "stativ"];
+    const EBIKE: &[&str] = &["pedelec", "fahrrad", "damenrad", "herrenrad", "trekkingrad", "citybike", "cityrad", "mountainbike", "mtb", "emtb", "lastenrad", "klapprad", "faltrad", "bike", "rad", "dreirad"];
+    const NOT_EBIKE: &[&str] = &["scooter", "escooter", "eroller", "elektroroller", "roller", "powertube", "powerpack", "fahrradakku", "felgensatz", "laufradsatz", "daempfer", "bedieneinheit", "einbausatz", "umbausatz", "nachruestsatz",
+        "bms", "motor", "mittelmotor", "nabenmotor", "system", "helm"];
+    let asked = tokens(query);
+    let t = tokens(without_denied(title, query));
+    let first = |own: &[&str], other: &'static [&'static str]| {
+        let hit = |w: &String, list: &[&'static str]| list.iter().find(|p| w == *p || p.len() >= 6 && w.ends_with(**p)).copied();
+        if asked.iter().any(|a| hit(a, other).is_some()) {
+            return None;
+        }
+        let i = t.iter().position(|w| hit(w, other).is_some())?;
+        let named = t[..i].iter().any(|w| own.contains(&w.as_str()) || electric(w) || own.iter().any(|o| o.len() >= 7 && w.ends_with(o)));
+        (!named).then(|| hit(&t[i], other)).flatten()
+    };
+    let tv = asked.iter().any(|a| TV.contains(&a.as_str()));
+    if tv {
+        // "Kartina TV Android Smart Box", "Magenta TV One Streaming Box"
+        let boxed = t.iter().any(|w| w == "box") && t.iter().any(|w| matches!(w.as_str(), "streaming" | "android" | "sync" | "hdmi")) && inches(title, true).is_none_or(|_| t.iter().any(|w| w == "sync"));
+        // what is plugged into a television carries its name
+        let plugged = t.windows(2).any(|w| matches!((w[0].as_str(), w[1].as_str()), ("apple" | "fire" | "magenta" | "waipu", "tv") | ("tv", "stick"))) || t.iter().any(|w| matches!(w.as_str(), "firetv" | "appletv" | "gigatv" | "chromecast"));
+        let set = t.iter().any(|w| matches!(w.as_str(), "fernseher" | "smart" | "smarttv")) || inches(title, true).is_some();
+        return first(TV, NOT_TV).or(boxed.then_some("box")).or((plugged && !set).then_some("box"));
+    }
+    if asked.iter().any(|a| electric(a)) {
+        // "E-Bike Motor 3. Generation": the part is named right behind
+        let part = t.windows(2).position(|w| electric(&w[0]) && matches!(w[1].as_str(), "motor" | "akku" | "system" | "daempfer" | "display" | "einbausatz" | "umbausatz"));
+        let whole = t.iter().any(|w| w != "motor" && BIKE.contains(&w.as_str()));
+        return first(EBIKE, NOT_EBIKE).filter(|_| !whole).or(part.filter(|_| !whole).map(|_| "motor"));
+    }
+    None
+}
+
+/// Does this television show 4K? None when the ad does not say it and no model gives it away.
+pub fn uhd(title: &str, text: &str) -> Option<bool> {
+    let all = format!("{title} {text}");
+    let t = tokens(&all);
+    let pair = |a: &str, b: &str| t.windows(2).any(|w| w[0] == a && w[1] == b);
+    if pair("kein", "4k") || pair("nicht", "4k") || pair("ohne", "4k") {
+        return Some(false);
+    }
+    let starts = |w: &String, list: &[&str]| list.iter().any(|p| w.strip_prefix(p).is_some_and(|r| r.starts_with(|c: char| c.is_ascii_digit())));
+    // Samsung says it in the letters behind the size: UE55K5589 is Full HD, UE55KU6079 is not
+    let samsung = |w: &String| {
+        let r = w.strip_prefix("ue")?;
+        let r = r.strip_prefix(|c: char| c.is_ascii_digit())?.strip_prefix(|c: char| c.is_ascii_digit())?;
+        let mut c = r.chars();
+        let (a, b) = (c.next()?, c.next()?);
+        (a.is_ascii_lowercase()).then_some(!b.is_ascii_digit())
+    };
+    // the size stands in front: 55UH650V, 42LN5204, 50PM470S, 65PUS7101
+    let behind = |w: &String, list: &[&str]| w.get(2..).is_some_and(|r| w.as_bytes()[..2].iter().all(u8::is_ascii_digit) && list.iter().any(|p| r.starts_with(p) && r[p.len()..].starts_with(|c: char| c.is_ascii_digit())));
+    let sharp = |w: &String| matches!(w.as_str(), "4k" | "uhd" | "ultrahd" | "suhd" | "8k" | "2160p" | "qled" | "qned" | "nanocell" | "miniled" | "4kuhd")
+        || w.starts_with("oled") || starts(w, &["kd", "xr", "qe", "gq"]) || samsung(w) == Some(true)
+        || behind(w, &["uh", "uj", "uk", "um", "un", "up", "uq", "ur", "ua", "ub", "uf", "ug", "sj", "sk", "sm", "nano", "pus", "puk", "pml", "oled"]);
+    // KD-55XE8096
+    let sony = t.windows(2).any(|w| matches!(w[0].as_str(), "kd" | "xr") && w[1].starts_with(|c: char| c.is_ascii_digit()));
+    if sony || t.iter().any(sharp) || pair("ultra", "hd") || pair("4", "k") {
+        return Some(true);
+    }
+    let soft = |w: &String| matches!(w.as_str(), "fullhd" | "1080p" | "1080i" | "720p" | "hdready" | "plasma" | "plasmafernseher" | "plasmatv" | "lcd" | "kdl") || starts(w, &["kdl", "le"]) && w.len() >= 6 || samsung(w) == Some(false)
+        || behind(w, &["ln", "lh", "lf", "le", "lk", "lm", "la", "lb", "lv", "lw", "ls", "pm", "pk", "ps", "pn", "pfl", "pfk", "pfs", "pfh", "pft", "phs", "phk", "pht"]);
+    if t.iter().any(soft) || pair("full", "hd") || pair("fuell", "hd") || pair("voll", "hd") || pair("hd", "ready") {
+        return Some(false);
+    }
+    // so small they were hardly ever made
+    inches(title, true).filter(|i| *i < 40).map(|_| false)
+}
+
 /// The accessory the ad is really about, unless the search asked for one.
 pub fn accessory(title: &str, query: &str) -> Option<&'static str> {
     let asked = tokens(query);
@@ -472,7 +546,7 @@ pub fn part_for(text: &str, query: &str) -> bool {
 pub fn wanted(title: &str) -> bool {
     let t = tokens(title);
     let searching = |w: &String| matches!(w.as_str(), "suche" | "suchen" | "kaufe");
-    t.first().is_some_and(|w| w == "ich" || w == "wir") && t.get(1).is_some_and(searching) || matches!(t.first().map(String::as_str), Some("suche" | "gesucht" | "ankauf" | "kaufe" | "gesuch")) || t.last().is_some_and(|w| w == "gesucht") || t.iter().any(|w| w == "ankauf")
+    t.first().is_some_and(|w| w == "ich" || w == "wir") && t.get(1).is_some_and(searching) || t.last().is_some_and(|w| w == "gefunden") || matches!(t.first().map(String::as_str), Some("suche" | "gesucht" | "ankauf" | "kaufe" | "gesuch")) || t.last().is_some_and(|w| w == "gesucht") || t.iter().any(|w| w == "ankauf")
 }
 
 /// "Nur an Selbstabholer", whatever box was ticked in the form.
@@ -834,6 +908,38 @@ mod tests {
         }
         assert_eq!(phrasings("e-bike"), ["e-bike", "pedelec", "elektrofahrrad"]);
         assert!(accessory("E-Bike Akku 500 Wh", "e-bike").is_some() && accessory("Kalkhoff E-Bike mit neuem Akku", "e-bike").is_none());
+    }
+
+    #[test]
+    fn on_the_same_shelf() {
+        for ad in ["NEU! Mini Beamer 4K Mini Projektor WiFi6", "Soundbar HLX55W", "Rollo-Leinwand 95“ Beamer Heimkino", "Beamerleinwand", "Epson Projektor Beamer weiß", "Sony Soundbar HT-CT380", "Magenta TV One Streaming Box",
+            "Kartina TV - EVA - Android Smart Box - TV-178K", "Ambilight Sync.Box komplett HDMI 2.1 55-65 Zoll neu", "Philips Hue Play Gradient Lightstrip 55 Zoll",
+            "Apple TV 4K 1. Generation A1842 mit Siri Remote", "Amazon Fire TV Streaming Player", "Samsung HT-J 4500 5.1 3D Blu Ray Heimkinosystem", "Vodafone GigaTV Home Sound Box"] {
+            assert!(neighbour(ad, "fernseher").is_some(), "{ad}");
+        }
+        for ad in ["TV Technisat HDTV Fernseher,Soundbar Bassreflex", "Sony Bravia Fernseher mit Samsung Blu-ray Player", "grosser Fernseher mit Reseiver 55zoll", "Panasonic TX-55ASW654", "LG 75-Zoll-Smart-TV mit Soundbar", "Xiaomi F2 Fire TV 55 Zoll", "Samsung Fernseher 55 mit Fire TV Stick", "Samsung QLED 55 Zoll"] {
+            assert_eq!(neighbour(ad, "fernseher"), None, "{ad}");
+        }
+        for ad in ["E-Scooter Ninebot E2 Pro", "Elektroroller", "Smartgyro K2 PRO escooter e scooter", "Bosch Classic Line Mittelmotor Neu!!", "Impulse 2 Motor passt f Impulse 1", "Bosch PowerTube 400 BES2 Horizontal", "yamaha pw series st ebike motor",
+            "Fahrradakku Silver Fish-2 mit Ladegerät", "27,5zoll Lapierre Felgensatz", "E Bike Einbausatz", "Xiaomi Electric Scooter 4 Ultra", "Bosch Performance Line CX E-Bike Motor 3. Generation"] {
+            assert!(neighbour(ad, "e-bike").is_some() || accessory(ad, "e-bike").is_some(), "{ad}");
+        }
+        for ad in ["E-Bike Kalkhoff mit Bosch Motor", "E-MTB JEEP 7Gang Shimano Schaltung Elektromotor 250W", "Prophete E-Bike silber", "28 Damen E-Bike City-Pedelec in Weiß mit Bosch-Motor", "Cube Touring Slx", "E-Bike (Pedelec) MIFA mit MPF Mittelmotor",
+            "Pedelec Bosch Mittelmotor", "Damenfahrrad mit Motor"] {
+            assert_eq!(neighbour(ad, "e-bike"), None, "{ad}");
+        }
+        assert!(wanted("Fahrrad/E-Bike gefunden") && neighbour("Epson Beamer", "beamer").is_none());
+    }
+
+    #[test]
+    fn how_sharp() {
+        for ad in ["Samsung UE43KU6079U 43 Zoll", "LG 55UH650V", "Philips 65PUS7101/12", "Sony KD-55XE8096", "Fernseher 55 Zoll 4K", "LG 55 Zoll Ultra HD", "Samsung UHD 4 k Curved TV", "LG OLED55CX9LA", "Samsung QLED 55 Zoll", "Samsung GQ55Q60RGT"] {
+            assert_eq!(uhd(ad, ""), Some(true), "{ad}");
+        }
+        for ad in ["Samsung UE55K5589SU Fernseher mit 55 Zoll", "TV Sony BRAVIA KDL-46NX705", "LG 50PM470S", "Philips 47PFL7666K/02", "LG 55 Zoll smart TV - Füll HD, 3D", "LCD-TV LG 55“", "Panasonic VIERA 46 Zoll Plasma TV", "Sony TV 32 Zoll", "LG 42LN5204"] {
+            assert_eq!(uhd(ad, ""), Some(false), "{ad}");
+        }
+        assert_eq!((uhd("Panasonic TV 55 Zoll", "Läuft"), uhd("Fernseher", "leider kein 4K"), uhd("Fernseher 55", "Full HD und 4K Upscaling")), (None, Some(false), Some(true)));
     }
 
     #[test]

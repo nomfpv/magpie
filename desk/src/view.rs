@@ -31,9 +31,13 @@ pub struct Main {
     base: Base,
     scope: &'static str,
     deals: Option<Vec<Deal>>,
+    /// The three best of what is chosen on the left, always in sight.
+    top: Vec<Deal>,
     problem: Option<String>,
     /// The ones shown, by their place in `deals`.
     shown: Vec<usize>,
+    /// Something is typed into the filter.
+    narrowed: bool,
     selected: Option<i64>,
     /// A deal that is not in the list (a notification leads to it).
     extra: Option<Deal>,
@@ -117,8 +121,10 @@ impl Main {
             base: Base::All,
             scope: "deals",
             deals: None,
+            top: Vec::new(),
             problem: None,
             shown: Vec::new(),
+            narrowed: false,
             selected: None,
             extra: None,
             missing: None,
@@ -176,7 +182,12 @@ impl Main {
         self.turn += 1;
         let turn = self.turn;
         cx.spawn(async move |this, cx| {
-            let answer = cx.background_spawn(async move { api.deals(watch, view, best) }).await;
+            let (answer, top) = cx
+                .background_spawn(async move {
+                    let top = if view == "saved" { vec![] } else { api.deals(watch, "top", true).unwrap_or_default() };
+                    (api.deals(watch, view, best), top)
+                })
+                .await;
             let _ = this.update(cx, |m, cx| {
                 // meanwhile something else was chosen
                 if m.turn != turn {
@@ -185,7 +196,7 @@ impl Main {
                 match answer {
                     Ok(deals) => {
                         m.keep_place(&deals);
-                        (m.deals, m.problem) = (Some(deals), None);
+                        (m.deals, m.top, m.problem) = (Some(deals), top, None);
                     }
                     Err(e) => m.problem = Some(e),
                 }
@@ -213,6 +224,7 @@ impl Main {
         (self.search, self.settings) = (None, None);
         if base != self.base || self.deals.is_none() {
             (self.base, self.scope, self.deals, self.problem, self.selected, self.extra) = (base, "deals", None, None, None, None);
+            self.top.clear();
             self.rows.scroll_to_item(0, ScrollStrategy::Top);
             self.load(cx);
         }
@@ -238,6 +250,9 @@ impl Main {
     }
 
     fn put(&mut self, d: Deal, cx: &mut Context<Self>) {
+        if let Some(best) = self.top.iter_mut().find(|x| x.id == d.id) {
+            *best = d.clone();
+        }
         if let Some(old) = self.deals.iter_mut().flatten().find(|x| x.id == d.id) {
             *old = d;
         } else if self.extra.as_ref().is_some_and(|x| x.id == d.id) {
@@ -248,7 +263,7 @@ impl Main {
 
     fn current(&self) -> Option<&Deal> {
         let id = self.selected?;
-        self.deals.iter().flatten().find(|d| d.id == id).or(self.extra.as_ref().filter(|d| d.id == id))
+        self.deals.iter().flatten().chain(&self.top).find(|d| d.id == id).or(self.extra.as_ref().filter(|d| d.id == id))
     }
 
     fn say(&mut self, text: String, back: Option<(i64, String)>, cx: &mut Context<Self>) {
@@ -269,7 +284,7 @@ impl Main {
     }
 
     fn set_status(&mut self, id: i64, status: &str, quiet: bool, cx: &mut Context<Self>) {
-        let Some(d) = self.deals.iter().flatten().find(|d| d.id == id).or(self.extra.as_ref().filter(|d| d.id == id)).cloned() else {
+        let Some(d) = self.deals.iter().flatten().chain(&self.top).find(|d| d.id == id).or(self.extra.as_ref().filter(|d| d.id == id)).cloned() else {
             // taken back after it left the list
             let d = Deal { id, status: "hidden".into(), ..Deal::default() };
             return self.store.update(cx, |s, cx| s.set_status(&d, status, quiet, cx));
@@ -289,6 +304,7 @@ impl Main {
             if let Some(deals) = &mut self.deals {
                 deals.retain(|x| x.id != id);
             }
+            self.top.retain(|x| x.id != id);
         } else {
             let mut d = d;
             d.status = status.to_string();
@@ -311,15 +327,17 @@ impl Main {
 
     fn step(&mut self, by: isize) {
         let Some(deals) = &self.deals else { return };
-        if self.shown.is_empty() {
-            return;
-        }
-        let at = self.shown.iter().position(|i| deals.get(*i).map(|d| d.id) == self.selected);
-        let next = at.map_or(0, |a| a.saturating_add_signed(by).min(self.shown.len() - 1));
-        if let Some(d) = deals.get(self.shown[next]) {
-            self.selected = Some(d.id);
+        // the three best stand above the list
+        let best = if self.narrowed { 0 } else { self.top.len() };
+        let all: Vec<i64> = self.top[..best].iter().map(|d| d.id).chain(self.shown.iter().filter_map(|i| deals.get(*i)).map(|d| d.id)).collect();
+        let at = all.iter().position(|d| Some(*d) == self.selected);
+        let next = at.map_or(0, |a| a.saturating_add_signed(by).min(all.len().saturating_sub(1)));
+        if let Some(id) = all.get(next) {
+            self.selected = Some(*id);
             self.detail.set_offset(point(px(0.), px(0.)));
-            self.rows.scroll_to_item(next, ScrollStrategy::Nearest);
+            if let Some(row) = next.checked_sub(best) {
+                self.rows.scroll_to_item(row, ScrollStrategy::Nearest);
+            }
         }
     }
 
@@ -421,14 +439,15 @@ impl Main {
     fn arrange(&mut self, cx: &mut Context<Self>) {
         let wanted = self.filter.read(cx).value().trim().to_lowercase();
         let judged = self.store.read(cx).judged();
-        for d in self.deals.iter_mut().flatten().chain(self.extra.as_mut()) {
+        for d in self.deals.iter_mut().flatten().chain(&mut self.top).chain(self.extra.as_mut()) {
             d.pending = judged && d.ai.is_none() && d.out.is_none();
         }
+        self.narrowed = !wanted.is_empty();
         let deals = self.deals.as_deref().unwrap_or_default();
         self.shown = (0..deals.len())
             .filter(|i| {
                 let d = &deals[*i];
-                wanted.is_empty() || format!("{} {} {} {}", d.title, d.text, d.place, d.plz).to_lowercase().contains(&wanted)
+                wanted.is_empty() && !self.top.iter().any(|t| t.id == d.id) || !wanted.is_empty() && format!("{} {} {} {}", d.title, d.text, d.place, d.plz).to_lowercase().contains(&wanted)
             })
             .collect();
         if self.store.read(cx).config.best {
@@ -438,7 +457,7 @@ impl Main {
             // while one is being fetched the choice stays
             let waits = self.selected.is_some() && self.deals.is_none();
             if !waits {
-                self.selected = self.shown.first().map(|i| deals[*i].id);
+                self.selected = self.top.first().filter(|_| !self.narrowed).map(|d| d.id).or(self.shown.first().map(|i| deals[*i].id));
                 self.detail.set_offset(point(px(0.), px(0.)));
             }
         }
@@ -765,6 +784,48 @@ impl Main {
         )
     }
 
+    /// The three best of this search, whatever the list below shows, and why it is these.
+    fn best(&self, cx: &mut Context<Self>) -> Option<Div> {
+        if self.top.is_empty() || self.narrowed {
+            return None;
+        }
+        let rows = self.top.iter().enumerate().map(|(i, d)| {
+            let id = d.id;
+            let on = self.selected == Some(id);
+            div()
+                .id(("best", id as u64))
+                .flex()
+                .items_center()
+                .gap(px(12.))
+                .px(px(14.))
+                .py(px(6.))
+                .cursor_pointer()
+                .map(|b| if on { b.bg(c(RAISED)) } else { b.hover(|s| s.bg(c(HOVER).opacity(0.5))) })
+                .on_click(cx.listener(move |m, e: &ClickEvent, window, cx| {
+                    m.focus.focus(window, cx);
+                    m.missing = None;
+                    m.select(id, cx);
+                    if e.click_count() == 2 {
+                        m.open_ad(cx);
+                    }
+                }))
+                .child(mono().w(px(14.)).flex_none().text_size(px(17.)).text_color(c(if i == 0 { PETROL } else { DIM })).child((i + 1).to_string()))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.))
+                        .child(div().truncate().text_size(px(13.5)).font_weight(FontWeight::MEDIUM).child(d.title.clone()))
+                        .child(mono().truncate().text_size(px(11.5)).text_color(c(PETROL)).child(d.why.clone()))
+                        .when_some(d.ai.as_ref(), |b, l| b.child(div().truncate().text_size(px(12.5)).text_color(c(SOFT)).child(l.line.clone()))),
+                )
+                .child(mono().flex_none().text_size(px(15.)).font_weight(FontWeight::MEDIUM).child(say::price(d)))
+        });
+        Some(div().flex_none().flex().flex_col().pt(px(9.)).pb(px(6.)).border_b_1().border_color(c(LINE_2)).child(small("Top 3").px(px(14.)).pb(px(3.))).children(rows))
+    }
+
     fn list(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let _ = window;
         if self.shown.is_empty() {
@@ -792,6 +853,7 @@ impl Main {
             (None, None) => ("Lade …".into(), String::new(), None),
             _ if !filter.is_empty() => (format!("Nichts passt zu „{filter}“"), "Der Filter durchsucht Titel, Text und Ort.".into(), Some(("Filter leeren", 1))),
             _ if self.base == Base::Saved => ("Noch nichts gemerkt".into(), "Drück s bei einem Deal, dann liegt er hier. Angeschriebene landen auch hier.".into(), None),
+            _ if !self.top.is_empty() && self.scope == "deals" => ("Mehr lohnt sich gerade nicht".into(), "Die besten drei stehen oben.".into(), Some(("Alle Anzeigen zeigen", 2))),
             _ if self.base == Base::Krass => (
                 "Gerade nichts Krasses".into(),
                 "Hier landet nur, was weit unter dem üblichen Preis liegt und von der KI geprüft ist.".into(),
@@ -1192,6 +1254,9 @@ fn market(w: &Watch, now: i64) -> Div {
                 .when(!m.hist.is_empty(), |b| b.child(histogram(&m).flex_1())),
         )
         .child(div().flex().flex_wrap().gap(px(16.)).child(fact("schaut alle", say::short(w.every_s))).child(fact("nächstes Mal", next)).child(fact("heute neu", say::count(w.today))))
+        .when(w.waiting > 0, |b| {
+            b.child(div().text_size(px(12.5)).text_color(c(DIM)).child(format!("{} billige warten noch auf die KI. Bis dahin stehen sie nur unter „Alle“.", say::count(w.waiting))))
+        })
         .when_some(w.sweep.filter(|_| w.active), |b, x| {
             let line = format!("Geht alles durch, was in deiner Nähe schon steht: {} von {} Bundesländern, {} Anzeigen gelesen.", x.places - x.left, x.places, say::count(x.read));
             b.child(div().text_size(px(12.5)).text_color(c(DIM)).child(line))
@@ -1228,7 +1293,7 @@ impl Render for Main {
             let wide = (window.viewport_size().width * 0.36).clamp(px(368.), px(600.));
             let list = self.list(window, cx);
             b.child(self.side(cx))
-                .child(div().w(wide).flex_none().h_full().flex().flex_col().border_r_1().border_color(c(LINE)).child(self.head(cx)).child(list))
+                .child(div().w(wide).flex_none().h_full().flex().flex_col().border_r_1().border_color(c(LINE)).child(self.head(cx)).children(self.best(cx)).child(list))
                 .child(match self.search.clone() {
                     Some(form) => pane(div()).child(form),
                     None => pane(div()).child(self.deal(cx)),

@@ -62,7 +62,7 @@ const S = {
   data: null, skew: 0, online: true,
   base: { v: 'all', id: null }, detail: null,
   account: null, sending: new Map(), failed: new Map(),
-  scope: 'deals', order: localStorage.getItem('order') || 'best', deals: null, loadError: null, extra: null,
+  scope: 'deals', order: localStorage.getItem('order') || 'best', deals: null, top: [], loadError: null, extra: null,
   sel: null, filter: '', fresh: new Set(), unseen: new Set(),
   offer: new Map(), texts: new Map(),
 };
@@ -158,7 +158,7 @@ function applyRoute() {
 
   const moved = before !== `${S.base.v}/${S.base.id}`;
   if (moved) {
-    S.deals = null; S.sel = null; S.filter = ''; S.scope = 'deals';
+    S.deals = null; S.top = []; S.sel = null; S.filter = ''; S.scope = 'deals';
     S.fresh.clear(); S.unseen.clear();
     $('#filter').value = '';
     $('#list').replaceChildren();
@@ -180,11 +180,15 @@ async function loadDeals() {
   const view = S.base.v === 'saved' || S.base.v === 'krass' ? S.base.v : S.scope;
   try {
     const order = S.order;
-    const { deals } = await api(`/api/deals?watch=${watch}&view=${view}&order=${S.order}&limit=${view === 'all' ? 300 : 150}`);
+    const [{ deals }, top] = await Promise.all([
+      api(`/api/deals?watch=${watch}&view=${view}&order=${S.order}&limit=${view === 'all' ? 300 : 150}`),
+      S.base.v === 'saved' ? { deals: [] } : api(`/api/deals?watch=${watch}&view=top&limit=3`),
+    ]);
     if (key !== `${S.base.v}/${S.base.id}/${S.scope}` || order !== S.order) return;
     const known = S.deals && new Set(S.deals.map(d => d.id));
     if (known) for (const d of deals) if (!known.has(d.id)) S.fresh.add(d.id);
     S.deals = deals;
+    S.top = top.deals;
     S.loadError = null;
   } catch (e) {
     if (key !== `${S.base.v}/${S.base.id}/${S.scope}`) return;
@@ -197,7 +201,7 @@ async function loadDeals() {
 // A notification can point at a deal that the current list does not contain.
 async function ensureDetail() {
   const id = S.sel;
-  if (id && !S.deals?.some(d => d.id === id)) {
+  if (id && !S.deals?.some(d => d.id === id) && !S.top.some(d => d.id === id)) {
     try {
       const { deal } = await api(`/api/deals/${id}`);
       S.extra = deal;
@@ -208,11 +212,12 @@ async function ensureDetail() {
   renderInspector();
 }
 
-const current = () => S.deals?.find(d => d.id === S.sel) || (S.extra?.id === S.sel ? S.extra : null);
+const current = () => S.deals?.find(d => d.id === S.sel) || S.top.find(d => d.id === S.sel) || (S.extra?.id === S.sel ? S.extra : null);
 const visible = () => {
   const f = S.filter.trim().toLowerCase();
   const all = S.order === 'best' ? [...S.deals || []].sort((a, b) => rank(b) - rank(a)) : S.deals || [];
-  if (!f) return all;
+  // the three best have a place of their own above
+  if (!f) return all.filter(d => !S.top.some(t => t.id === d.id));
   return all.filter(d => `${d.title} ${d.text} ${d.place} ${d.plz}`.toLowerCase().includes(f));
 };
 
@@ -272,7 +277,7 @@ function renderHead() {
   for (const b of $$('#scope button')) b.setAttribute('aria-pressed', String(b.dataset.scope === S.scope));
   const box = $('#market');
   box.hidden = !w;
-  const sig = w ? JSON.stringify([w.id, w.active, w.market, w.learning, w.error, w.every_s, w.today, w.sweep]) : '';
+  const sig = w ? JSON.stringify([w.id, w.active, w.market, w.learning, w.error, w.every_s, w.today, w.sweep, w.waiting]) : '';
   if (sig === marketSig) return;
   marketSig = sig;
   if (!w) return box.replaceChildren();
@@ -292,6 +297,7 @@ function renderHead() {
     h('div', { class: 'mk-top' }, price, m?.hist?.length ? histogram(m) : null),
     rhythm,
     w.sweep && w.active ? h('p', { class: 'mk-note' }, icon('learn'), `Geht alles durch, was in deiner Nähe schon steht: ${w.sweep.places - w.sweep.left} von ${w.sweep.places} Bundesländern, ${nf.format(w.sweep.read)} Anzeigen gelesen.`) : null,
+    w.waiting ? h('p', { class: 'mk-note' }, icon('learn'), `${nf.format(w.waiting)} billige warten noch auf die KI. Bis dahin stehen sie nur unter „Alle“.`) : null,
     w.error ? h('p', { class: 'mk-note bad' }, icon('alert'), w.error) : null,
     w.learning && !w.error ? h('p', { class: 'mk-note' }, icon('learn'), 'Lernt noch die Preise. Einschätzungen sind unsicher.') : null,
   ].filter(Boolean));
@@ -346,7 +352,7 @@ function thumb(d, cls) {
 }
 /* cheap so far, but nobody has looked at it yet: no praise before that */
 const pending = d => { const a = S.data?.ai; return !d.ai && !d.out && !!a?.able && a.who !== 'off' && a.eyes?.some(e => e.ready); };
-const rank = d => pending(d) ? d.score / 2 : d.score;
+const rank = d => pending(d) ? d.score / 2 - 100 : d.score;
 const sheen = d => d.risk_level === 'high' ? 'normal' : pending(d) && d.grade !== 'normal' ? 'ok' : d.grade;
 
 /* where there is little to compare with, the model knows the usual price better */
@@ -398,6 +404,23 @@ function row(d) {
       d.grade !== 'normal' && d.risk_level !== 'high' ? h('span', { class: 'verdict' }, meter(d), h('span', { class: 'grade' }, pending(d) ? 'ungeprüft' : GRADE[d.grade])) : null));
 }
 
+/* always in sight: the three best of this search, and what puts them there */
+function renderTop() {
+  $('#top3').hidden = !S.top.length || !!S.filter;
+  const sig = JSON.stringify(S.top.map(d => [d.id, d.title, d.price, d.why, d.ai?.line, d.status, d.grade, d.image]));
+  const list = $('#top3-list');
+  if (list.sig === sig) return;
+  list.sig = sig;
+  list.replaceChildren(...S.top.map((d, i) => h('li', null, h('a', { class: 'best', href: `#/d/${d.id}`, 'data-id': d.id, 'data-g': sheen(d) },
+    h('span', { class: 'place-no' }, String(i + 1)),
+    thumb(d, 'thumb'),
+    h('span', { class: 'what' },
+      h('span', { class: 'best-name' }, d.title),
+      h('span', { class: 'best-why' }, d.why),
+      d.ai ? h('span', { class: 'says' }, d.ai.line) : null),
+    h('span', { class: 'cost' }, h('span', { class: 'price' }, priceText(d)), h('span', { class: 'under' }, d.km != null ? `${nf.format(d.km)} km` : '', d.vb && d.price != null ? h('span', null, 'VB') : null))))));
+}
+
 function renderList() {
   const list = $('#list');
   if (S.base.v === 'settings') return;
@@ -406,6 +429,7 @@ function renderList() {
     else $('#empty').replaceChildren(h('p', { class: 'loading' }, 'Lade …'));
     return;
   }
+  renderTop();
   const deals = visible();
   const scroller = $('#scroll');
   // Keep whatever the user is reading in place while rows arrive above it.
@@ -442,11 +466,12 @@ function renderList() {
   S.fresh.clear();
   updatePill();
 
-  if (!mobile.matches && !S.detail && !deals.some(d => d.id === S.sel) && S.extra?.id !== S.sel) S.sel = null;
-  if (!mobile.matches && !S.sel && deals.length) { S.sel = deals[0].id; renderInspector(); }
+  if (!mobile.matches && !S.detail && !deals.some(d => d.id === S.sel) && !S.top.some(d => d.id === S.sel) && S.extra?.id !== S.sel) S.sel = null;
+  const first = S.top[0] ?? deals[0];
+  if (!mobile.matches && !S.sel && first) { S.sel = first.id; renderInspector(); }
   markSelected();
 
-  if (deals.length) $('#empty').replaceChildren();
+  if (deals.length || S.top.length && !S.filter && (S.scope === 'deals' || S.scope === 'krass')) $('#empty').replaceChildren();
   else if (S.filter) showEmpty(`Nichts passt zu „${S.filter}“`, 'Der Filter durchsucht Titel, Text und Ort.', ['Filter leeren', () => setFilter('')]);
   else if (S.base.v === 'saved') showEmpty('Noch nichts gemerkt', mobile.matches ? 'Tippe bei einem Deal auf Merken, dann liegt er hier.' : 'Drück s bei einem Deal, dann liegt er hier. Angeschriebene landen auch hier.', ['Zu den Deals', () => { location.hash = '#/'; }]);
   else if (S.base.v === 'krass' || S.scope === 'krass') showEmpty('Gerade nichts Krasses', 'Hier landet nur, was weit unter dem üblichen Preis liegt und von der KI geprüft ist.', ['Alle Deals zeigen', () => { if (S.base.v === 'krass') location.hash = '#/'; else setScope('deals'); }]);
@@ -473,7 +498,7 @@ function updatePill() {
 }
 
 function markSelected() {
-  for (const a of $$('#list .row')) {
+  for (const a of $$('#list .row, #top3 .best')) {
     if (+a.dataset.id === S.sel) a.setAttribute('aria-current', 'true');
     else a.removeAttribute('aria-current');
   }
@@ -1120,7 +1145,7 @@ document.addEventListener('click', e => {
   }
   const example = e.target.closest('[data-example]');
   if (example) return openDialog(null, example.dataset.example);
-  const a = e.target.closest('#list .row');
+  const a = e.target.closest('#list .row, #top3 .best');
   if (a) {
     S.unseen.delete(+a.dataset.id);
     updatePill();
@@ -1158,7 +1183,7 @@ document.addEventListener('keydown', e => {
   if (S.base.v === 'settings') return;
   if (e.key === '/') { e.preventDefault(); return $('#filter').focus(); }
   if (e.key === 'Escape' && S.detail && mobile.matches) return goBack();
-  const list = visible();
+  const list = S.filter ? visible() : [...S.top, ...visible()];
   const i = list.findIndex(d => d.id === S.sel);
   const move = { j: 1, ArrowDown: 1, k: -1, ArrowUp: -1 }[e.key];
   if (move) {
@@ -1170,7 +1195,7 @@ document.addEventListener('keydown', e => {
   const d = current();
   if (!d || d.missing) return;
   // Enter on a focused button or link keeps its normal meaning.
-  if (e.key === 'Enter' && (!t.closest('a, button, summary') || t.closest('#list .row'))) { e.preventDefault(); openAd(d); }
+  if (e.key === 'Enter' && (!t.closest('a, button, summary') || t.closest('#list .row, #top3 .best'))) { e.preventDefault(); openAd(d); }
   else if (e.key === 's') toggleSave(d);
   else if (e.key === 'x') setStatus(d, 'hidden');
   else if (e.key === 'c') copyOnly(d);

@@ -87,17 +87,17 @@ fn route(app: &App, r: &mut Request) -> Result<Option<Sent>, (u16, String)> {
     let answer = match (r.method(), parts.as_slice()) {
         (Method::Get, ["state"]) => {
             let mut v = {
-                let s = app.lock();
-                let mut v = s.view();
-                v["krass"] = s.gems(app.judged(&s)).into();
-                v
+                let mut s = app.lock();
+                s.judged = app.judged(&s);
+                s.view()
             };
             v["ai"] = app.eye.as_ref().map_or_else(|| json!({"able": false}), |e| e.view(v["settings"]["ai"].as_str().unwrap_or("")));
             Ok(v)
         }
         (Method::Get, ["deals"]) => {
-            let s = app.lock();
-            Ok(s.deals(arg("watch").parse().ok(), arg("view"), arg("order") == "best", app.judged(&s), arg("limit").parse().unwrap_or(100).min(500)))
+            let mut s = app.lock();
+            s.judged = app.judged(&s);
+            Ok(s.deals(arg("watch").parse().ok(), arg("view"), arg("order") == "best", arg("limit").parse().unwrap_or(100).min(500)))
         }
         (Method::Get, ["deals", id]) => {
             let s = app.lock();
@@ -327,7 +327,13 @@ fn change(app: &App, id: &str, body: &Value) -> Answer {
         *w = new;
     }
     s.save();
-    if other_thing { s.forget(id) } else { s.rate_all(id) }
+    if other_thing {
+        s.forget(id);
+    } else {
+        // other rules, other things to compare with
+        s.learn(id);
+        s.rate_all(id);
+    }
     let view = s.watch(id).map(|w| s.watch_view(w)).unwrap_or_default();
     drop(s);
     app.wake.notify_all();

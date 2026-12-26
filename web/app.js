@@ -598,7 +598,7 @@ function renderAi() {
   }
   $('#ai-state').textContent = !a?.able ? 'Wie du den KI-Check einrichtest, steht im README.'
     : a.who === 'off' ? 'Aus.'
-      : a.line ? `${a.line} Deals kommen solange ohne KI-Check.`
+      : a.line ? (a.line.includes('Solange prüft') ? a.line : `${a.line} Deals kommen solange ohne KI-Check.`)
         : `Heute ${a.today} von höchstens ${a.per_day} Anzeigen geprüft.`;
 }
 function renderAccount() {

@@ -783,6 +783,10 @@ pub fn phrasings(query: &str) -> Vec<String> {
             out.push(s);
         }
     };
+    // The site takes "e-bike" alone for the kind the seller picked. Many leave it at "Herren" or "Damen" and only write it.
+    if t.len() == 1 && ELECTRIC.contains(&t[0].as_str()) {
+        add("fahrrad ebike".into());
+    }
     for (long, short) in [("playstation ", "ps"), ("nintendo switch", "switch"), ("macbook ", "mac book "), ("iphone ", "i phone "), ("thinkpad ", "think pad "), ("xbox series ", "xbox ")] {
         let q = t.join(" ");
         if q.contains(long) {
@@ -906,7 +910,7 @@ mod tests {
         for ad in ["Damenfahrrad 28 Zoll", "Bulls Bike, einwandfrei", "Mountain Bike", "Rennrad elegant"] {
             assert!(!says(ad), "{ad}");
         }
-        assert_eq!(phrasings("e-bike"), ["e-bike", "pedelec", "elektrofahrrad"]);
+        assert_eq!(phrasings("e-bike"), ["e-bike", "fahrrad ebike", "pedelec", "elektrofahrrad"]);
         assert!(accessory("E-Bike Akku 500 Wh", "e-bike").is_some() && accessory("Kalkhoff E-Bike mit neuem Akku", "e-bike").is_none());
     }
 

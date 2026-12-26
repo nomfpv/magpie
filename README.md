@@ -24,7 +24,7 @@
 - A few words are enough; the usual price and some examples show up while you type
 - If you like: price, radius, shipping, words that must or must not be there, a category, broken things too, no shops
 - As many searches as you want, each with its own idea of what is worth a call: *Alles Passende*, *Gute* or *Nur krasse*
-- Looks under other names as well ("PS5" is a PlayStation 5, a "Couch" is a sofa, a "Pedelec" is an e-bike), and through the whole category
+- Looks under other names as well ("PS5" is a PlayStation 5, a "Couch" is a sofa, a "Pedelec" is an e-bike, also when it was filed as a plain bicycle), and through the whole category
 - Asks for wrong spellings, too. The site finds only what is written, so nobody else sees the "Fehrnseher" or the "Playstaion 5"
 - Goes through everything that already stands near you, state by state, and again twice a day: the best one may be weeks old, and a price that fell stands nowhere at the top
 - The three best stand on top of every search, each with the reason why

@@ -429,7 +429,9 @@ impl State {
         let states = w.radius_km.map(|r| geo::states(&self.settings.plz, r)).unwrap_or_default();
         let range = w.price_max.or(high).map(|to| (w.price_min.or(cheap.map(|c| c.0)).unwrap_or(1).max(1), to)).filter(|r| r.1 >= r.0);
         let near = range.filter(|_| !states.is_empty()).map(|r| (states.as_slice(), r));
-        Sweep::plan(&words::phrasings(&w.query), c.is_some(), near, cheap.filter(|_| w.shipping || near.is_none()))
+        let mut sweep = Sweep::plan(&words::phrasings(&w.query), c.is_some(), near, cheap.filter(|_| w.shipping || near.is_none()));
+        sweep.first = w.swept == 0;
+        sweep
     }
 
     /// Can it be had: close enough, or sent?

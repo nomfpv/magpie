@@ -11,7 +11,7 @@ pub enum Kind {
     Main,
     /// The whole shelf, where also those stand that lack the words. Holds how many the owner's words gave.
     Shelf(u32),
-    /// Other words for the same thing: over as soon as a page brings nothing new.
+    /// Other words for the same thing: over as soon as a page brings nothing new, except on the first way through.
     Other,
     /// Newest ones only, not cut into pieces.
     Top,
@@ -43,6 +43,8 @@ pub struct Sweep {
     /// The last one comes next.
     todo: Vec<Step>,
     shelf: bool,
+    /// Nothing old was read yet. The newest ones are known all the same, which says nothing about those behind them.
+    pub first: bool,
     pub places: usize,
     /// Ads read so far.
     pub read: usize,
@@ -68,7 +70,7 @@ impl Sweep {
             }
         }
         todo.reverse();
-        Sweep { todo, shelf, places: near.map_or(0, |n| n.0.len()), read: 0, at: 0 }
+        Sweep { todo, shelf, first: false, places: near.map_or(0, |n| n.0.len()), read: 0, at: 0 }
     }
 
     pub fn step(&self) -> Option<&Step> {
@@ -101,7 +103,7 @@ impl Sweep {
             self.todo.retain(|s| s.place != step.place || s.kind == Kind::Top);
             return self.go_on(Step { kind: Kind::Piece, ..step }, a, full, keep);
         }
-        if step.kind != Kind::Other || a.news {
+        if step.kind != Kind::Other || a.news || self.first {
             self.go_on(step, a, full, keep);
         }
     }
@@ -171,6 +173,20 @@ mod tests {
         // a shelf with little else on it is read as a whole
         let (seen, _) = walk(Sweep::plan(&words, true, Some((&[1], (50, 1200))), None), 1000, 1500);
         assert_eq!(seen.len(), 1500);
+    }
+
+    #[test]
+    fn other_words_on_the_first_way() {
+        let pages = |first| {
+            let mut s = Sweep { first, ..Sweep::plan(&["a".into(), "b".into()], false, Some((&[1], (50, 60))), None) };
+            let mut n = 0;
+            while let Some(x) = s.step().cloned() {
+                n += u32::from(x.query == "b");
+                s.answer(&Answer { total: 100, ads: 25, days: 1.0, news: false }, 45.0);
+            }
+            n
+        };
+        assert_eq!((pages(true), pages(false)), (4, 1));
     }
 
     #[test]

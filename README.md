@@ -61,7 +61,8 @@
 - Says in a sentence what the thing is and whether it is worth it, and what to ask the seller
 - Knows what matters to you, if you write it down: "no burn-in", "low step, for someone of 1.80 m"
 - Only what is certain takes an ad off the list, and then it is found under *Aussortiert*
-- You pick who looks: Mistral 5 Flash, Haiku 5.5, Sonnet 5.6 or nobody. It runs for a few seconds per deal and is gone again (see [below](#a-second-look))
+- Haiku and Sonnet may search the web for a model they do not know: what it is, its weak spots, what it costs used
+- You pick who looks: Mistral 5 Flash, Haiku 5.5, Sonnet 5.6 or nobody. While a key is missing, Mistral stands in. It runs for a few seconds per deal and is gone again (see [below](#a-second-look))
 
 </details>
 
@@ -195,8 +196,8 @@ Then put a key into the data folder, one or both, and pick who looks in *Einstel
 | `vibe.key` | a key for [Mistral Vibe](https://docs.mistral.ai/vibe/code/cli/work-with-cli) |
 | `claude.key` | what `claude setup-token` prints, or a key for the API |
 
-They may only look at the photos: no shell, no writing, nothing outside their folder. A look takes about ten seconds. Without an answer
-the deal comes without it.
+They may only look at the photos, and Claude may search the web, but not open addresses: no shell, no writing, nothing outside their
+folder. A look takes about ten seconds. Without an answer the deal comes without it.
 
 ### Sending with one press
 

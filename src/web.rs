@@ -207,7 +207,7 @@ fn apply(w: &mut Watch, b: &Value) -> Result<(), (u16, String)> {
     if let Some(l) = b.get("not").and_then(list) {
         w.not = l;
     }
-    for (k, to) in [("price_min", &mut w.price_min), ("price_max", &mut w.price_max), ("radius_km", &mut w.radius_km), ("category", &mut w.category)] {
+    for (k, to) in [("price_min", &mut w.price_min), ("price_max", &mut w.price_max), ("year_min", &mut w.year_min), ("radius_km", &mut w.radius_km), ("category", &mut w.category)] {
         if let Some(v) = b.get(k) {
             *to = number(v);
         }
@@ -222,6 +222,9 @@ fn apply(w: &mut Watch, b: &Value) -> Result<(), (u16, String)> {
             return no("Diese Stufe gibt es nicht.");
         }
         w.level = l.into();
+    }
+    if w.year_min.is_some_and(|y| !(1950..2100).contains(&y)) {
+        return no("Das Baujahr ist eine Jahreszahl wie 2021.");
     }
     if w.price_min.zip(w.price_max).is_some_and(|(a, b)| a > b) {
         return no("Der Mindestpreis liegt über dem Höchstpreis.");

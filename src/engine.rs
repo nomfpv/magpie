@@ -20,6 +20,8 @@ const BLIND: i64 = 10;
 const SWEEP_EVERY: i64 = 12 * HOUR;
 const HOUR: i64 = 3600;
 const DAY: i64 = 86_400;
+/// Ways of asking from here on are makers' names.
+const MAKERS: usize = 100;
 /// From here on an ad is read at once.
 const HOT: f64 = 48.0;
 
@@ -108,7 +110,7 @@ fn next(s: &State) -> Result<Job, i64> {
     }
     let mine = || s.ads.values().filter(|a| a.fits && !a.gone && a.status != "hidden" && s.watch(a.watch).is_some_and(|w| w.active));
     let read = |a: &Ad| Ok(Job::Detail(a.watch, a.id, a.path.clone()));
-    let best = |old: bool| mine().filter(|a| a.checked.is_none() && a.score >= OK && a.old_news == old && now - a.t < 30 * DAY).max_by(|a, b| a.score.total_cmp(&b.score));
+    let best = |old: bool| mine().filter(|a| a.checked.is_none() && s.pull(a) >= OK && a.old_news == old && now - a.t < 30 * DAY).max_by(|a, b| s.pull(a).total_cmp(&s.pull(b)).then(a.t.cmp(&b.t)));
     // only who knows the prices can judge: a new search learns them in half a minute
     if let Some(w) = s.watches.iter().find(|w| w.active && w.learned < LEARN_PAGES) {
         return Ok(Job::Learn(w.id, w.learned + 1));
@@ -116,11 +118,15 @@ fn next(s: &State) -> Result<Job, i64> {
     // a good price first, seconds count there; but a crowd of them must not keep us from looking
     let due = s.watches.iter().filter(|w| w.active && w.next <= now).min_by_key(|w| w.next);
     let promising = best(false);
-    if let Some(a) = promising.filter(|a| a.score >= HOT && due.is_none_or(|w| w.last.is_some() && now - w.next < 45)) {
+    if let Some(a) = promising.filter(|a| s.pull(a) >= HOT && due.is_none_or(|w| w.last.is_some() && now - w.next < 45)) {
         return read(a);
     }
     if let Some(w) = due {
         return Ok(Job::Newest(w.id));
+    }
+    // a good model far below its price that already stood there: before anything that can wait
+    if let Some(a) = best(true).filter(|a| s.judged && s.pull(a) >= HOT) {
+        return read(a);
     }
     let sweep = || {
         let unfinished = |w: u32| s.sweep.get(&w).is_some_and(|x| x.step().is_some());
@@ -146,13 +152,14 @@ fn next(s: &State) -> Result<Job, i64> {
     }
     // a rare model at an ordinary price looks dear among ordinary things: ask what it costs elsewhere
     let rare = || {
-        mine().filter(|a| a.confidence < 0.45 && a.price.is_none_or(|p| p >= 20) && (!a.old_news && now - a.t < DAY || a.score >= OK))
+        mine().filter(|a| !s.judged && a.confidence < 0.45 && a.price.is_none_or(|p| p >= 20) && (!a.old_news && now - a.t < DAY || a.score >= OK))
             .filter_map(|a| words::essence(&a.title, &a.text).filter(|e| s.asked.get(e).is_none_or(|t| now - t > 7 * DAY)).map(|e| (a, e)))
             .max_by_key(|(a, _)| a.t).map(|(a, e)| Job::Compare(a.watch, a.id, e))
     };
-    // nobody can tell what it is worth from the numbers: the page is for the second look
+    // nobody can tell from the words what it is: the page is for the second look, never more of them than that can take
     let vague = || {
-        mine().filter(|a| s.settings.ai != "off" && a.checked.is_none() && a.unsure() && now - a.t < 30 * DAY)
+        let waiting = if s.judged { mine().filter(|a| a.lead == 1 && a.checked.is_some()).count() } else { 0 };
+        mine().filter(|a| s.settings.ai != "off" && waiting < 50 && a.checked.is_none() && (if s.judged { a.lead == 1 } else { a.unsure() }) && now - a.t < 30 * DAY)
             .max_by_key(|a| a.t).map(|a| Job::Detail(a.watch, a.id, a.path.clone()))
     };
     // what the seller misspelt nobody else finds
@@ -162,13 +169,15 @@ fn next(s: &State) -> Result<Job, i64> {
     };
     // prices fall and nobody says so: ads that are nearly a bargain are read again, ever less often
     let again = || {
-        mine().filter(|a| a.status == "saved" || a.score >= 12.0 && now - a.t < 14 * DAY)
+        // with a list of prices: good models that cost a little too much
+        let close = |a: &Ad| if s.judged { a.banger || a.lead == 2 || a.resale.zip(a.price).is_some_and(|(r, p)| p <= r) } else { a.score >= 12.0 };
+        mine().filter(|a| a.status == "saved" || close(a) && now - a.t < 14 * DAY)
             .filter(|a| now >= a.checked.unwrap_or(a.t) + (a.checked.unwrap_or(a.t) - a.t).clamp(3 * HOUR, 48 * HOUR))
             .max_by(|a, b| a.score.total_cmp(&b.score)).map(|a| Job::Detail(a.watch, a.id, a.path.clone()))
     };
     // half of those who reserve never come
     let free_again = || {
-        s.ads.values().filter(|a| a.reserved && a.score >= GUT && a.status != "hidden" && now - a.t < 10 * DAY && a.checked.is_none_or(|t| now - t >= HOUR))
+        s.ads.values().filter(|a| a.reserved && (a.banger || a.lead == 2 || !s.judged && a.score >= GUT) && a.status != "hidden" && now - a.t < 10 * DAY && a.checked.is_none_or(|t| now - t >= HOUR))
             .filter(|a| s.watch(a.watch).is_some_and(|w| w.active)).min_by_key(|a| a.checked).map(|a| Job::Detail(a.watch, a.id, a.path.clone()))
     };
     // in turn, so that none keeps the others waiting
@@ -273,11 +282,18 @@ fn look(app: &App, w: u32, query: &str) -> Result<(), Trouble> {
             }
         }
         let others = ways.len() - 1;
+        // "Kalkhoff Endeavour" and not a word of what that is: on a busy shelf only the maker's name finds it
+        let makers = s.books.get(&w).filter(|_| x.crowded).map(|b| b.makers()).unwrap_or_default();
+        let others = others + usize::from(!makers.is_empty());
         let way = if x.turn % 2 == 0 || others == 0 { 0 } else { 1 + (x.turn / 2) as usize % others };
+        let maker = (way == ways.len()).then(|| (x.turn / 2) as usize / others % makers.len());
+        // each of them was last asked for at another time
+        let way = maker.map_or(way, |m| MAKERS + m);
         // where the last look ended, also when that was before a restart
         let seen = || s.ads.values().filter(|a| a.watch == w).map(|a| a.seen).max();
         let since = s.looked.get(&(w, way)).copied().or_else(seen).unwrap_or(x.created);
-        (ways.swap_remove(way), way >= given, way, since)
+        let shelf = maker.is_none() && way >= given;
+        (maker.map_or_else(|| ways.swap_remove(way), |m| ask(makers[m].clone(), s.category(x), None)), shelf, way, since)
     };
     let started = when::now();
     for page in 1..=PAGES {
@@ -390,16 +406,14 @@ fn newest(app: &App, w: u32, ads: Vec<Found>, query: &str, first: Option<Way>, a
     s.scanned();
     let several = words::phrasings(query).len() > 1 || s.watch(w).is_some_and(|x| s.category(x).is_some());
     let active = s.watches.iter().filter(|w| w.active).count() as i64;
-    let night = (1..6).contains(&when::hour(now));
     if let Some((x, way)) = s.watch_mut(w).zip(first) {
         x.last = Some(now);
         x.turn = x.turn.wrapping_add(1);
         match way {
             // more comes in here than we could ever read
             Way::Shelf => x.crowded |= span < 60,
-            // about six new ads per look: a busy search every minute, a quiet one every few. A rare name for the thing
-            // must not slow down the common one
-            Way::Main => x.every = (6 * span / times.len().max(1) as i64).clamp(60, 240) / if several { 2 } else { 1 } * if night { 2 } else { 1 },
+            // the good ones are gone in minutes, at night too: the owner's words about once a minute, the others in between
+            Way::Main => x.every = (6 * span / times.len().max(1) as i64).clamp(60, 100) / if several { 2 } else { 1 },
             Way::Other => {}
         }
         // all searches share one slow pace; a third of it stays free for reading and comparing
@@ -460,7 +474,7 @@ fn read(app: &App, w: u32, id: u64, r: Result<Detail, Trouble>) -> Result<(), Tr
         }
         Err(t) => {
             // too good to keep quiet about only because the seller could not be looked at
-            if a.grade() == "krass" && !a.tell && !a.alerted {
+            if s.grade(&a) == "krass" && !a.tell && !a.alerted {
                 a.reasons.insert(0, (false, "Verkäufer noch nicht geprüft".into()));
                 decide(&mut s, a);
             }
@@ -508,23 +522,37 @@ fn read(app: &App, w: u32, id: u64, r: Result<Detail, Trouble>) -> Result<(), Tr
 /// Good ones wait until their own page was read, see `read`.
 fn decide_all(s: &mut State, w: u32, fresh: Vec<u64>) {
     for id in fresh {
-        if let Some(a) = s.ads.get(&(w, id)).cloned().filter(|a| a.score < OK || a.checked.is_some()) {
+        if let Some(a) = s.ads.get(&(w, id)).cloned().filter(|a| s.pull(a) < OK || a.checked.is_some()) {
             decide(s, a);
         }
     }
 }
 
+/// Everything of a search once more: the measure has changed.
+pub fn ring(s: &mut State, w: u32) {
+    let all: Vec<Ad> = s.ads.values().filter(|a| a.watch == w && a.checked.is_some()).cloned().collect();
+    for a in all {
+        decide(s, a);
+    }
+}
+
 /// Is this worth a buzz on the phone?
 pub fn decide(s: &mut State, mut a: Ad) {
-    let good = s.watch(a.watch).is_some_and(|w| a.good_for(w)) && (!s.settings.only_krass || a.grade() == "krass");
-    // what was there before the search is no news, unless it just got cheaper
+    let grade = s.grade(&a);
+    let good = s.watch(a.watch).is_some_and(|w| s.good_for(w, &a)) && (!s.settings.only_krass || s.judged || grade == "krass");
     let now = when::now();
     let (age, lately) = (now - a.t, |t: Option<i64>| t.is_some_and(|t| now - t < DAY));
-    // one of the very best, and the second look says so too: nobody minds when that one came in
-    let gem = a.grade() == "krass" && age < 14 * DAY && s.seen(&a).is_some_and(|l| l.confirms());
-    let news = gem || !a.old_news && age < if a.grade() == "krass" { 14 } else { 3 } * DAY || lately(a.dropped) || lately(a.back)
-        // nobody else found it either
-        || a.slip.is_some() && age < 30 * DAY;
+    // what was there before the search is no news, unless it just got cheaper
+    let news = if s.judged {
+        // of what stood there for longer only the very best: nobody needs to hear of the fourth
+        age < DAY || lately(a.dropped) || lately(a.back) || grade == "krass" && s.tops(a.watch).iter().any(|b| b.id == a.id)
+    } else {
+        // one of the very best, and the second look says so too: nobody minds when that one came in
+        let gem = grade == "krass" && age < 14 * DAY && s.seen(&a).is_some_and(|l| l.confirms());
+        gem || !a.old_news && age < if grade == "krass" { 14 } else { 3 } * DAY || lately(a.dropped) || lately(a.back)
+            // nobody else found it either
+            || a.slip.is_some() && age < 30 * DAY
+    };
     if good && news && !a.alerted && !a.tell && !a.gone && a.status == "new" && a.risk < risk::HIGH && !s.told_before(&a) {
         a.tell = true;
         a.tell_since = now;

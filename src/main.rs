@@ -1,5 +1,6 @@
 //! magpie: watches kleinanzeigen.de and only calls when something shiny turns up.
 
+mod book;
 mod engine;
 mod eye;
 mod fit;
@@ -36,7 +37,7 @@ Opens a page on MAGPIE_LISTEN (default 127.0.0.1:3131).
   MAGPIE_VIBE_KEY_FILE    file with the key for it
   MAGPIE_CLAUDE           Claude Code, for the same
   MAGPIE_CLAUDE_KEY_FILE  file with a token from `claude setup-token` or an API key
-  MAGPIE_AI_PER_DAY       looks per day at most (default 200)";
+  MAGPIE_AI_PER_DAY       quick looks per day at most (default 800), a sixteenth for the thorough one";
 
 fn start() -> Result<(), String> {
     let env = |k: &str, or: &str| std::env::var(k).unwrap_or_else(|_| or.into());

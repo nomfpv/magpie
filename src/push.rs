@@ -14,7 +14,7 @@ pub struct Door {
 }
 
 /// More than this per hour is noise, not news. The best go first.
-const PER_HOUR: usize = 15;
+const PER_HOUR: usize = 10;
 
 impl Door {
     pub fn from_env() -> Result<Option<Door>, String> {
@@ -48,6 +48,11 @@ fn message(s: &State, a: &Ad) -> Value {
     let price = if a.free { "Geschenkt".into() } else { a.price.map_or("VB".into(), |p| format!("{p} €{}", if a.vb { " VB" } else { "" })) };
     let worth = a.fair.filter(|f| a.confidence >= 0.25 && *f > asked && (a.free || a.price.is_some()));
     let mut body = match worth {
+        Some(f) if a.resale.is_some() => {
+            let year = if a.year > 0 { format!("Von {}, b", a.year) } else { "B".into() };
+            let new = s.seen(a).and_then(|l| l.new).map_or(String::new(), |n| format!(", neu {n} €"));
+            format!("{year}ringt gebraucht {f:.0} €{new} (-{:.0} %)\n{}", 100.0 * (1.0 - asked / f), a.place)
+        }
         Some(f) => format!("{price} statt etwa {f:.0} € (-{:.0} %)\n{}", 100.0 * (1.0 - asked / f), a.place),
         None => format!("{price}\n{}", a.place),
     };
@@ -64,10 +69,14 @@ fn message(s: &State, a: &Ad) -> Value {
     }
     if let Some(l) = s.seen(a) {
         body.push_str(&format!("\n{}{}", crate::eye::SAYS, l.line));
+    } else if s.judged {
+        body.push_str("\nNoch ungeprüft, die KI hat nicht rechtzeitig geantwortet");
     }
-    let hot = a.grade() == "krass";
+    let hot = s.grade(a) == "krass";
+    // which one it is says more than whatever the seller wrote above it
+    let title = if !a.model.is_empty() && a.resale.is_some() { format!("{} für {price}", a.model) } else { a.title.clone() };
     let offer = s.offers(a).into_iter().find(|o| o.recommended).map(|o| o.text);
-    json!({"key": format!("deal:{}", a.id), "title": format!("{}{}", if hot { "Krasser Deal: " } else { "" }, a.title), "body": body, "url": a.url(), "copy": offer, "hot": hot})
+    json!({"key": format!("deal:{}", a.id), "title": title, "body": body, "url": a.url(), "copy": offer, "hot": hot})
 }
 
 pub fn run(app: &App) {
@@ -91,7 +100,7 @@ pub fn run(app: &App) {
             let holding = s.ads.values().any(|a| a.tell && held(a));
             let best = s.ads.values().filter(|a| a.tell && !held(a)).max_by(|a, b| a.score.total_cmp(&b.score));
             match best {
-                Some(a) if !quiet && (sent.len() < PER_HOUR || a.grade() == "krass") => ((a.watch, a.id), a.price, message(&s, a), s.offers(a).into_iter().find(|o| o.recommended).and_then(|o| o.price)),
+                Some(a) if !quiet && sent.len() < PER_HOUR => ((a.watch, a.id), a.price, message(&s, a), s.offers(a).into_iter().find(|o| o.recommended).and_then(|o| o.price)),
                 _ => {
                     // a finished check wakes us; the clock alone is enough for the end of the quiet hours
                     let wait = if holding && !quiet { 5 } else if best.is_some() { 60 } else { 3600 };

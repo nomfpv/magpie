@@ -125,6 +125,16 @@ pub fn unused(title: &str, text: &str) -> bool {
     })
 }
 
+/// The year the seller names: built, bought or billed then, so at least as old as that.
+pub fn made(all: &str) -> Option<u32> {
+    let t = tokens(all);
+    let year = |w: &String| w.parse::<u32>().ok().filter(|y| w.len() == 4 && (1990..2100).contains(y));
+    // "Baujahr: 2017", "BJ 2018", "gekauft im Mai 2019", "Rechnung von 2018"
+    let named = |w: &String| matches!(w.as_str(), "baujahr" | "bj" | "bauj" | "modelljahr" | "herstellungsjahr" | "gekauft" | "kaufdatum" | "neukauf" | "angeschafft" | "kaufjahr" | "erstzulassung" | "rechnung" | "kaufbeleg");
+    let glued = |w: &String| w.strip_prefix("bj").or(w.strip_prefix("baujahr")).map(String::from).and_then(|y| year(&y));
+    t.iter().enumerate().filter_map(|(i, w)| glued(w).or_else(|| named(w).then(|| t[i + 1..].iter().take(4).find_map(year)).flatten())).min()
+}
+
 /// Letters and digits in one word: nearly always a model.
 pub fn is_model(w: &str) -> bool {
     w.len() >= 2 && w.bytes().any(|b| b.is_ascii_digit()) && w.bytes().any(|b| b.is_ascii_alphabetic()) && !w.ends_with("zoll") && !w.ends_with("cm")
@@ -1101,6 +1111,13 @@ mod tests {
         assert!(broken("TV", "ist leider deffekt").is_some() && broken("PS5 kapput", "").is_some() && broken("TV", "nicht deffekt").is_none());
         assert!(accessory("PS5 Contoller", "playstation 5").is_some() && accessory("Wandhalterrung Fernseher", "fernseher").is_some());
         assert!(ways("rtx 4070", true).contains(&vec!["4070".to_string()]) && ways("rtx 4070", false).len() == 2);
+    }
+
+    #[test]
+    fn the_year_it_was_made() {
+        for (text, want) in [("Baujahr: 2017, läuft", Some(2017)), ("BJ 2018", Some(2018)), ("bj2016", Some(2016)), ("gekauft im Mai 2019", Some(2019)), ("Rechnung von 2020 liegt bei", Some(2020)), ("Modell 2023, 1080p", None), ("wohnt seit 2015 hier", None)] {
+            assert_eq!(made(text), want, "{text}");
+        }
     }
 
     #[test]

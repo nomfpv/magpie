@@ -29,6 +29,8 @@ pub struct Market {
     known: HashMap<String, u32>,
     fit: Option<Fit>,
     table: OnceCell<Table>,
+    /// The shelf most of them stand on, see `State::category`. Asked for with every ad.
+    pub main: OnceCell<Option<u32>>,
 }
 
 /// What every comparison needs of every ad. Worked out once, until an ad is added.
@@ -94,7 +96,7 @@ impl Market {
             *self.known.entry(w.clone()).or_default() += 1;
         }
         self.samples.push(s);
-        self.table = OnceCell::new();
+        (self.table, self.main) = (OnceCell::new(), OnceCell::new());
         // a tenth more than last time: worth learning again
         if self.samples.len() >= self.fit.as_ref().map_or(40, |f| f.from + f.from / 10 + 5) {
             self.fit();
@@ -112,7 +114,7 @@ impl Market {
         for w in samples.iter().flat_map(|s| &s.words) {
             *known.entry(w.clone()).or_default() += 1;
         }
-        let mut m = Market { samples, known, fit: None, table: OnceCell::new() };
+        let mut m = Market { samples, known, fit: None, table: OnceCell::new(), main: OnceCell::new() };
         m.fit();
         m
     }

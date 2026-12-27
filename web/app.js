@@ -153,7 +153,7 @@ function applyRoute() {
   S.detail = null;
   if (kind === 'd' && /^\d+$/.test(arg)) S.detail = +arg;
   else if (kind === 'w' && /^\d+$/.test(arg)) S.base = { v: 'w', id: +arg };
-  else if (kind === 'krass' || kind === 'saved' || kind === 'settings' || kind === 'searches') S.base = { v: kind, id: null };
+  else if (kind === 'saved' || kind === 'settings' || kind === 'searches') S.base = { v: kind, id: null };
   else S.base = { v: 'all', id: null };
 
   const moved = before !== `${S.base.v}/${S.base.id}`;
@@ -177,12 +177,12 @@ async function loadDeals() {
   if (!S.data || S.base.v === 'settings') return;
   const key = `${S.base.v}/${S.base.id}/${S.scope}`;
   const watch = S.base.v === 'w' ? S.base.id : 'all';
-  const view = S.base.v === 'saved' || S.base.v === 'krass' ? S.base.v : S.scope;
+  const view = S.base.v === 'saved' ? 'saved' : S.scope;
   try {
     const order = S.order;
     const [{ deals }, top] = await Promise.all([
       api(`/api/deals?watch=${watch}&view=${view}&order=${S.order}&limit=${view === 'all' ? 300 : 150}`),
-      S.base.v === 'saved' ? { deals: [] } : api(`/api/deals?watch=${watch}&view=top&limit=3`),
+      S.base.v === 'saved' || S.scope !== 'deals' ? { deals: [] } : api(`/api/deals?watch=${watch}&view=top&limit=3`),
     ]);
     if (key !== `${S.base.v}/${S.base.id}/${S.scope}` || order !== S.order) return;
     const known = S.deals && new Set(S.deals.map(d => d.id));
@@ -252,7 +252,6 @@ function renderSide() {
   const ws = S.data?.watches || [];
   const total = ws.reduce((n, w) => n + w.hits, 0);
   $('#count-all').textContent = total || '';
-  $('#count-krass').textContent = S.data?.krass || '';
   const sig = JSON.stringify([S.base, ws.map(w => [w.id, w.name, w.hits, watchState(w)[0], w.every_s])]);
   if (sig === sideSig) return;
   sideSig = sig;
@@ -270,14 +269,16 @@ function renderSide() {
 let marketSig = '';
 function renderHead() {
   const w = S.base.v === 'w' ? watchById(S.base.id) : null;
-  $('#title').textContent = S.base.v === 'krass' ? 'Krasse Deals' : S.base.v === 'saved' ? 'Gemerkt' : S.base.v === 'searches' ? 'Suchen' : S.base.v === 'w' ? (w?.name ?? 'Suche') : 'Alle Deals';
+  $('#title').textContent = S.base.v === 'saved' ? 'Gemerkt' : S.base.v === 'searches' ? 'Suchen' : S.base.v === 'w' ? (w?.name ?? 'Suche') : 'Die Besten';
   $('#watch-actions').hidden = !w;
-  $('#scope').hidden = S.base.v === 'saved' || S.base.v === 'krass';
+  $('#scope').hidden = S.base.v === 'saved';
+  // three need no order
+  $('#order').hidden = S.base.v !== 'saved' && S.scope === 'deals' && looks();
   for (const b of $$('#order button')) b.setAttribute('aria-pressed', String(b.dataset.order === S.order));
   for (const b of $$('#scope button')) b.setAttribute('aria-pressed', String(b.dataset.scope === S.scope));
   const box = $('#market');
   box.hidden = !w;
-  const sig = w ? JSON.stringify([w.id, w.active, w.market, w.learning, w.error, w.every_s, w.today, w.sweep, w.waiting]) : '';
+  const sig = w ? JSON.stringify([w.id, w.active, w.market, w.learning, w.error, w.every_s, w.today, w.sweep, w.waiting, w.book, looks()]) : '';
   if (sig === marketSig) return;
   marketSig = sig;
   if (!w) return box.replaceChildren();
@@ -297,7 +298,9 @@ function renderHead() {
     h('div', { class: 'mk-top' }, price, m?.hist?.length ? histogram(m) : null),
     rhythm,
     w.sweep && w.active ? h('p', { class: 'mk-note' }, icon('learn'), `Geht alles durch, was in deiner Nähe schon steht: ${w.sweep.places - w.sweep.left} von ${w.sweep.places} Bundesländern, ${nf.format(w.sweep.read)} Anzeigen gelesen.`) : null,
-    w.waiting ? h('p', { class: 'mk-note' }, icon('learn'), `${nf.format(w.waiting)} billige warten noch auf die KI. Bis dahin stehen sie nur unter „Alle“.`) : null,
+    w.book ? h('p', { class: 'mk-note' }, icon('check'), w.book.models ? `Kennt ${nf.format(w.book.models)} gute Modelle mit Gebrauchtpreis und ${nf.format(w.book.old)} alte Reihen, die gleich rausfliegen.` : 'Hier gibt es keine Modelle, jede Anzeige sieht sich die KI an.')
+      : looks() ? h('p', { class: 'mk-note' }, icon('learn'), 'Sucht gerade im Netz zusammen, welche Modelle gut sind und was sie gebraucht bringen.') : null,
+    w.waiting ? h('p', { class: 'mk-note' }, icon('learn'), w.waiting === 1 ? 'Eine vielversprechende wird noch geprüft.' : `${nf.format(w.waiting)} vielversprechende werden noch geprüft.`) : null,
     w.error ? h('p', { class: 'mk-note bad' }, icon('alert'), w.error) : null,
     w.learning && !w.error ? h('p', { class: 'mk-note' }, icon('learn'), 'Lernt noch die Preise. Einschätzungen sind unsicher.') : null,
   ].filter(Boolean));
@@ -351,24 +354,40 @@ function thumb(d, cls) {
   return box;
 }
 /* cheap so far, but nobody has looked at it yet: no praise before that */
-const pending = d => { const a = S.data?.ai; return !d.ai && !d.out && !!a?.able && a.who !== 'off' && a.eyes?.some(e => e.ready); };
+const looks = () => { const a = S.data?.ai; return !!a?.able && a.who !== 'off' && !!a.eyes?.some(e => e.ready); };
+const pending = d => !d.ai && !d.out && looks();
 const rank = d => pending(d) ? d.score / 2 - 100 : d.score;
 const sheen = d => d.risk_level === 'high' ? 'normal' : pending(d) && d.grade !== 'normal' ? 'ok' : d.grade;
 
 /* where there is little to compare with, the model knows the usual price better */
-const usual = d => d.confidence < 0.4 && d.ai?.used ? d.ai.used : d.fair;
+const usual = d => d.resale ?? (d.confidence < 0.4 && d.ai?.used ? d.ai.used : d.fair);
 /* how good, at a glance: a word, a bar from 0 to 100 and what others want for it */
 const meter = d => {
   const fill = h('i');
   fill.style.width = `${Math.max(4, d.score)}%`;
   return h('span', { class: 'meter', 'aria-hidden': 'true' }, fill);
 };
+/* with a second look: which one it is, how old, and what exactly that costs elsewhere */
+function verdict(d) {
+  const ai = d.ai, saved = d.resale == null ? null : d.resale - (d.price ?? 0);
+  const word = d.grade === 'krass' ? 'Zuschlagen' : d.out ? 'Aussortiert' : pending(d) ? 'Noch nicht geprüft' : 'Lohnt sich nicht';
+  const facts = [
+    ['Modell', d.model || (pending(d) ? null : 'nicht zu erkennen')], ['Erschienen', d.year],
+    ['Gebraucht', d.resale == null ? null : eur(d.resale)], ['Neu ähnlich', ai?.new ? eur(ai.new) : null],
+    ['Du sparst', saved > 0 ? `${eur(saved)} (${Math.round(saved / d.resale * 100)} %)` : null],
+  ].filter(f => f[1]);
+  return h('section', { class: 'rating', 'data-g': sheen(d) },
+    h('div', { class: 'rating-top' }, h('b', null, word), ai?.points != null ? h('span', null, `${ai.points} von 10`) : null),
+    facts.length ? h('dl', { class: 'facts' }, facts.map(([k, v]) => h('div', null, h('dt', null, k), h('dd', null, String(v))))) : null,
+    ai ? h('p', { class: 'ai-says', 'data-v': ai.verdict }, h('b', null, `${ai.by}: `), ai.line) : null);
+}
 function rating(d) {
   if (d.score == null || d.price == null && !d.free || d.risk_level === 'high') return null;
   const normal = usual(d), saved = normal == null ? null : normal - (d.price ?? 0), guessed = normal !== d.fair;
   const word = pending(d) ? 'Noch nicht geprüft' : { krass: 'Krasser Deal', gut: 'Guter Deal', ok: 'Okayer Preis', normal: 'Kein Deal' }[d.grade];
   const sure = d.confidence >= 0.7 ? 'Der Vergleich ist recht sicher.' : d.confidence >= 0.4 ? 'Der Vergleich ist ungefähr.' : 'Der Vergleich ist nur grob, es gibt wenig Ähnliches.';
   const ai = d.ai;
+  if (looks()) return verdict(d);
   return h('section', { class: 'rating', 'data-g': sheen(d) },
     h('div', { class: 'rating-top' }, h('b', null, word), h('span', null, `${d.score} von 100`)),
     h('div', { class: 'rating-bar' }, meter(d), h('span', { class: 'mark', style: 'left:52%' }), h('span', { class: 'mark', style: 'left:75%' })),
@@ -471,15 +490,14 @@ function renderList() {
   if (!mobile.matches && !S.sel && first) { S.sel = first.id; renderInspector(); }
   markSelected();
 
-  if (deals.length || S.top.length && !S.filter && (S.scope === 'deals' || S.scope === 'krass')) $('#empty').replaceChildren();
+  if (deals.length || S.top.length && !S.filter && S.scope === 'deals') $('#empty').replaceChildren();
   else if (S.filter) showEmpty(`Nichts passt zu „${S.filter}“`, 'Der Filter durchsucht Titel, Text und Ort.', ['Filter leeren', () => setFilter('')]);
   else if (S.base.v === 'saved') showEmpty('Noch nichts gemerkt', mobile.matches ? 'Tippe bei einem Deal auf Merken, dann liegt er hier.' : 'Drück s bei einem Deal, dann liegt er hier. Angeschriebene landen auch hier.', ['Zu den Deals', () => { location.hash = '#/'; }]);
-  else if (S.base.v === 'krass' || S.scope === 'krass') showEmpty('Gerade nichts Krasses', 'Hier landet nur, was weit unter dem üblichen Preis liegt und von der KI geprüft ist.', ['Alle Deals zeigen', () => { if (S.base.v === 'krass') location.hash = '#/'; else setScope('deals'); }]);
   else {
     const w = S.base.v === 'w' && watchById(S.base.id);
     if (S.base.v === 'w' && !w) showEmpty('Diese Suche gibt es nicht mehr', 'Sie wurde vermutlich gelöscht.', ['Zu allen Deals', () => { location.hash = '#/'; }]);
-    else if (S.scope === 'deals') showEmpty('Gerade nichts Lohnendes', w ? `magpie schaut alle ${short(w.every_s)} nach und meldet sich. Du kannst auch alle passenden Anzeigen ansehen.` : 'magpie schaut weiter. Du kannst auch alle passenden Anzeigen ansehen.', ['Alle Anzeigen zeigen', () => setScope('all')]);
-    else if (S.scope === 'out') showEmpty('Nichts aussortiert', 'Hier steht, was billig ist, aber an einer Regel gescheitert ist: Zubehör, defekt, zu weit weg.');
+    else if (S.scope === 'deals') showEmpty('Gerade nichts', `magpie schaut ${w ? `alle ${short(w.every_s)}` : 'weiter'} nach und klingelt, sobald ein gutes Modell weit unter seinem Gebrauchtpreis auftaucht.`, ['Alle Anzeigen zeigen', () => setScope('all')]);
+    else if (S.scope === 'out') showEmpty('Nichts aussortiert', 'Hier steht, was billig ist, aber zu alt, defekt, nur Zubehör oder zu weit weg.');
     else showEmpty('Noch keine Anzeigen', 'Kommt nichts, sind die Regeln vielleicht zu streng.', w ? ['Regeln ändern', () => openDialog(w)] : null);
   }
 }
@@ -508,7 +526,7 @@ function select(id, focus) {
   S.sel = id;
   if (S.detail) {
     S.detail = null;
-    history.replaceState(null, '', S.base.v === 'w' ? `#/w/${S.base.id}` : S.base.v === 'saved' || S.base.v === 'krass' ? `#/${S.base.v}` : '#/');
+    history.replaceState(null, '', S.base.v === 'w' ? `#/w/${S.base.id}` : S.base.v === 'saved' ? '#/saved' : '#/');
     $('#app').removeAttribute('data-detail');
   }
   markSelected();
@@ -656,7 +674,8 @@ function renderAi() {
   $('#ai-state').textContent = !a?.able ? 'Wie du den KI-Check einrichtest, steht im README.'
     : a.who === 'off' ? 'Aus.'
       : a.line ? (a.line.includes('Solange prüft') ? a.line : `${a.line} Deals kommen solange ohne KI-Check.`)
-        : `Heute ${a.today} von höchstens ${a.per_day} Anzeigen geprüft.`;
+        : a.scout ? `${a.scout.name} sieht jede neue Anzeige an, die magpie nicht kennt (heute ${a.scout.today} von höchstens ${a.scout.per_day}). Nur was vielversprechend ist, kommt hierher: heute ${a.today} von höchstens ${a.per_day}.${a.scout.line ? ` ${a.scout.line}` : ''}`
+          : `Heute ${a.today} von höchstens ${a.per_day} Anzeigen geprüft.`;
 }
 function renderAccount() {
   renderAi();
@@ -802,7 +821,8 @@ function renderInspector() {
     d.risk_level === 'high' ? h('div', { class: 'alarm', role: 'alert' }, icon('alert'), h('div', null, h('b', null, 'Betrugsverdacht'), h('p', null, 'Nichts vorab überweisen. Nur abholen und bar oder mit Käuferschutz zahlen.'))) : null,
     d.gone ? h('p', { class: 'mk-note bad' }, icon('alert'), 'Die Anzeige ist nicht mehr online.') : null,
     rating(d),
-    priceScale(d),
+    // what others ask says little once we know what this very model brings
+    d.resale == null ? priceScale(d) : null,
     messageBlock(d),
     h('div', { class: 'secondary' },
       h('button', { type: 'button', class: 'btn', 'data-f': 'save', 'aria-pressed': String(saved), onclick: () => toggleSave(d) }, icon('bookmark'), saved ? 'Gemerkt' : 'Merken', h('kbd', null, 's')),
@@ -883,12 +903,13 @@ function openDialog(watch, query) {
   f.wish.value = watch?.wish ?? '';
   f.price_min.value = watch?.price_min ?? '';
   f.price_max.value = watch?.price_max ?? '';
+  f.year_min.value = watch?.year_min ?? '';
   const radius = watch ? watch.radius_km : S.data?.settings.radius_km ?? null;
   f.radius_km.value = radius ?? '';
   f.everywhere.checked = radius == null;
   f.radius_km.disabled = radius == null;
   for (const k of ['shipping', 'defects', 'commercial', 'active']) if (watch) f[k].checked = watch[k];
-  if (watch) f.level.value = watch.level;
+  if (watch) f.level.value = watch.level === 'alles' ? 'alles' : 'gut';
   chips.must = [...(watch?.must ?? [])];
   chips.not = [...(watch?.not ?? [])];
   renderChips('must');
@@ -968,7 +989,7 @@ form.addEventListener('submit', async e => {
   if (!query) { $('#dlg-err').textContent = 'Gib ein, wonach du suchst.'; return f.query.focus(); }
   const body = {
     query, must: chips.must, not: chips.not,
-    price_min: num(f.price_min.value), price_max: num(f.price_max.value),
+    price_min: num(f.price_min.value), price_max: num(f.price_max.value), year_min: num(f.year_min.value),
     radius_km: f.everywhere.checked ? null : num(f.radius_km.value),
     shipping: f.shipping.checked, defects: f.defects.checked, commercial: f.commercial.checked,
     level: f.level.value, category, wish: f.wish.value.trim(),
@@ -1027,7 +1048,6 @@ function fillSettings() {
   for (const k of ['plz', 'radius_km', 'name', 'pickup']) f[k].value = c[k] ?? '';
   f.ai.value = S.data.ai?.able ? c.ai : 'off';
   f.push.checked = c.push;
-  f.only_krass.checked = c.only_krass;
   f.quiet.checked = !!c.quiet;
   f.from.value = c.quiet?.from ?? 23;
   f.to.value = c.quiet?.to ?? 7;
@@ -1045,7 +1065,7 @@ settings.addEventListener('submit', async e => {
   if (plz && !/^\d{5}$/.test(plz)) { $('#settings-err').textContent = 'Die PLZ hat fünf Ziffern.'; return f.plz.focus(); }
   try {
     await api('/api/settings', 'PUT', {
-      plz, radius_km: num(f.radius_km.value), name: f.name.value.trim(), pickup: f.pickup.value.trim(), push: f.push.checked, only_krass: f.only_krass.checked,
+      plz, radius_km: num(f.radius_km.value), name: f.name.value.trim(), pickup: f.pickup.value.trim(), push: f.push.checked,
       ...(S.data.ai?.able && f.ai.value && { ai: f.ai.value }),
       quiet: f.quiet.checked ? { from: num(f.from.value) ?? 23, to: num(f.to.value) ?? 7 } : null,
     });

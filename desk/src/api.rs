@@ -14,8 +14,6 @@ pub struct State {
     pub status: Status,
     pub settings: Settings,
     pub ai: Ai,
-    /// How many of the very best there are.
-    pub krass: i64,
     pub watches: Vec<Watch>,
 }
 
@@ -38,7 +36,6 @@ pub struct Settings {
     pub name: String,
     pub pickup: String,
     pub push: bool,
-    pub only_krass: bool,
     pub quiet: Option<Quiet>,
     pub ai: String,
 }
@@ -50,6 +47,18 @@ pub struct Ai {
     pub able: bool,
     pub eyes: Vec<Eye>,
     pub line: Option<String>,
+    pub today: i64,
+    pub per_day: i64,
+    /// Who looks through everything new before, when that is somebody else.
+    pub scout: Option<Scout>,
+}
+
+#[derive(Deserialize, Default, Clone, Debug)]
+#[serde(default)]
+pub struct Scout {
+    pub name: String,
+    pub today: i64,
+    pub per_day: i64,
 }
 
 #[derive(Deserialize, Default, Clone, Debug)]
@@ -78,6 +87,9 @@ pub struct Watch {
     pub not: Vec<String>,
     pub price_min: Option<i64>,
     pub price_max: Option<i64>,
+    /// Came out this year or later.
+    pub year_min: Option<i64>,
+    pub book: Option<Book>,
     pub radius_km: Option<i64>,
     pub shipping: bool,
     pub defects: bool,
@@ -96,6 +108,14 @@ pub struct Watch {
     /// Cheap ones nobody has looked at yet.
     pub waiting: i64,
     pub sweep: Option<Sweep>,
+}
+
+/// The good models it knows, and the lines that are too old.
+#[derive(Deserialize, Default, Clone, Copy, Debug)]
+#[serde(default)]
+pub struct Book {
+    pub models: i64,
+    pub old: i64,
 }
 
 /// How far the way through everything that already stands near home has got, in states.
@@ -175,6 +195,10 @@ pub struct Deal {
     pub offers: Vec<Offer>,
     pub similar: Vec<Similar>,
     pub ai: Option<Look>,
+    /// Which one it is, when it came out and what exactly that brings second hand.
+    pub model: String,
+    pub year: Option<i64>,
+    pub resale: Option<i64>,
     /// In one line, what puts it where it is.
     pub why: String,
     /// Cheap so far, but the model has not seen it yet. Set here, not by the server.
@@ -191,6 +215,8 @@ pub struct Look {
     pub by: String,
     pub points: Option<i64>,
     pub used: Option<i64>,
+    /// What an equally good one costs new.
+    pub new: Option<i64>,
 }
 
 #[derive(Deserialize, Default, Clone, Debug)]
@@ -376,7 +402,7 @@ impl Deal {
 
     /// What such a thing usually costs. Where there is little to compare with, the model knows better.
     pub fn usual(&self) -> Option<i64> {
-        self.ai.as_ref().and_then(|l| l.used).filter(|_| self.confidence.is_none_or(|v| v < 0.4)).or(self.fair)
+        self.resale.or_else(|| self.ai.as_ref().and_then(|l| l.used).filter(|_| self.confidence.is_none_or(|v| v < 0.4))).or(self.fair)
     }
 
     pub fn grade_name(&self) -> &'static str {

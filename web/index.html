@@ -24,8 +24,7 @@
     <a class="brand" href="#/"><img src="icon.svg" alt="" width="26" height="26"><span>magpie</span></a>
     <button type="button" class="btn new" data-act="new"><i data-icon="plus"></i><span>Neue Suche</span><kbd>n</kbd></button>
     <ul class="navlist fixed">
-      <li><a href="#/" data-nav="all"><i data-icon="layers"></i><span>Alle Deals</span><span class="count" id="count-all"></span></a></li>
-      <li><a href="#/krass" data-nav="krass"><i data-icon="gem"></i><span>Krasse Deals</span><span class="count" id="count-krass"></span></a></li>
+      <li><a href="#/" data-nav="all"><i data-icon="layers"></i><span>Die Besten</span><span class="count" id="count-all"></span></a></li>
       <li><a href="#/saved" data-nav="saved"><i data-icon="bookmark"></i><span>Gemerkt</span></a></li>
     </ul>
     <h2 class="side-title">Suchen</h2>
@@ -39,7 +38,7 @@
     <div class="view-list" id="view-list">
       <header class="head">
         <div class="head-row">
-          <h1 id="title">Alle Deals</h1>
+          <h1 id="title">Die Besten</h1>
           <div class="head-actions" id="watch-actions" hidden>
             <button type="button" class="iconbtn" data-act="scan" aria-label="Jetzt nachsehen" title="Jetzt nachsehen"><i data-icon="refresh"></i></button>
             <button type="button" class="iconbtn" data-act="pause" id="pausebtn" aria-label="Pausieren"></button>
@@ -49,10 +48,9 @@
         <section class="market" id="market" aria-label="Markt" hidden></section>
         <div class="head-tools" id="tools">
           <div class="seg" id="scope" role="group" aria-label="Was anzeigen">
-            <button type="button" data-scope="krass" aria-pressed="false" title="Weit unter dem üblichen Preis und von der KI geprüft">Krass</button>
-            <button type="button" data-scope="deals" aria-pressed="true">Deals</button>
+            <button type="button" data-scope="deals" aria-pressed="true" title="Neues Modell, weit unter seinem Gebrauchtpreis, von der KI geprüft">Die Besten</button>
             <button type="button" data-scope="all" aria-pressed="false" title="Alle passenden Anzeigen">Alle</button>
-            <button type="button" data-scope="out" aria-pressed="false" title="Billig, aber von einer Regel aussortiert">Aussortiert</button>
+            <button type="button" data-scope="out" aria-pressed="false" title="Billig, aber zu alt, kaputt oder etwas anderes">Aussortiert</button>
           </div>
           <div class="seg" id="order" role="group" aria-label="Reihenfolge">
             <button type="button" data-order="new" aria-pressed="true">Neueste</button>
@@ -98,7 +96,7 @@
           </div>
         </fieldset>
         <fieldset class="levels">
-          <legend>Wer prüft Text und Fotos?</legend>
+          <legend>Wer hat das letzte Wort?</legend>
           <label><input type="radio" name="ai" value="mistral"><b>Mistral 5 Flash</b><small>Über Vibe.</small></label>
           <label><input type="radio" name="ai" value="haiku"><b>Haiku 5.5</b><small>Über Claude Code, sparsam. Sucht auch im Netz.</small></label>
           <label><input type="radio" name="ai" value="sonnet"><b>Sonnet 5.6</b><small>Über Claude Code, am gründlichsten. Sucht auch im Netz.</small></label>
@@ -108,7 +106,6 @@
         <fieldset>
           <legend>Benachrichtigungen</legend>
           <label class="switch"><input type="checkbox" name="push"><span>Push an</span></label>
-          <label class="switch"><input type="checkbox" name="only_krass"><span>Nur bei krassen Deals</span></label>
           <label class="switch"><input type="checkbox" name="quiet"><span>Ruhezeit</span></label>
           <div class="pair" id="quiet-times">
             <label>Von (Uhr)<input name="from" type="number" inputmode="numeric" min="0" max="23" class="num"></label>
@@ -126,7 +123,7 @@
       <form id="first" class="first">
         <img src="icon.svg" alt="" width="56" height="56">
         <h1>Wonach soll magpie Ausschau halten?</h1>
-        <p>Es vergleicht jede neue Anzeige mit ähnlichen und meldet sich nur, wenn sich der Preis wirklich lohnt.</p>
+        <p>Es kennt die guten Modelle und was sie gebraucht bringen, und meldet sich nur, wenn eins weit darunter liegt.</p>
         <div class="first-row">
           <label class="sr" for="first-q">Suchbegriff</label>
           <input id="first-q" name="q" placeholder="Fernseher 55 oled" autocomplete="off" enterkeyhint="go" required>
@@ -151,7 +148,7 @@
   </footer>
 
   <nav class="tabs" aria-label="Bereiche">
-    <a href="#/" data-nav="all"><i data-icon="layers"></i><span>Deals</span></a>
+    <a href="#/" data-nav="all"><i data-icon="layers"></i><span>Beste</span></a>
     <a href="#/searches" data-nav="searches"><i data-icon="search"></i><span>Suchen</span></a>
     <button type="button" data-act="new"><i data-icon="plus"></i><span>Neu</span></button>
     <a href="#/saved" data-nav="saved"><i data-icon="bookmark"></i><span>Gemerkt</span></a>
@@ -180,6 +177,7 @@
           <div class="pair">
             <label>Preis ab (€)<input name="price_min" type="number" inputmode="numeric" min="0" class="num"></label>
             <label>Preis bis (€)<input name="price_max" type="number" inputmode="numeric" min="0" class="num"></label>
+            <label>Baujahr ab<input name="year_min" type="number" inputmode="numeric" min="1950" max="2099" placeholder="egal" class="num"></label>
           </div>
           <div class="pair bottom">
             <label>Umkreis in km<input name="radius_km" type="number" inputmode="numeric" min="1" max="500" class="num"></label>
@@ -192,8 +190,7 @@
           </div>
           <fieldset class="levels">
             <legend>Wann soll dein Handy klingeln?</legend>
-            <label><input type="radio" name="level" value="krass"><b>Nur krasse</b><small>Weit unter Marktpreis.</small></label>
-            <label><input type="radio" name="level" value="gut" checked><b>Gute</b><small>Klar günstiger als üblich.</small></label>
+            <label><input type="radio" name="level" value="gut" checked><b>Nur bei den Besten</b><small>Gutes Modell, mindestens 30 % unter seinem Gebrauchtpreis.</small></label>
             <label><input type="radio" name="level" value="alles"><b>Alles Passende</b><small>Jede Anzeige nach deinen Regeln.</small></label>
           </fieldset>
           <label class="switch" id="active-row"><input type="checkbox" name="active" checked><span>Suche läuft</span></label>

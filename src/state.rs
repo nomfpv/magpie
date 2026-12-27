@@ -1,6 +1,7 @@
 //! Everything magpie remembers. Small files: `magpie.json` for searches and settings, `ads.jsonl` where every change of
 //! an ad is one appended line (the last one counts), so a scan writes a few kilobytes and not the whole memory.
 
+use crate::book::{self, Book, Known};
 use crate::sweep::Sweep;
 use crate::worth::{self, Market, Sample};
 use crate::{eye, geo, offer, risk, site, when, words};
@@ -12,12 +13,20 @@ use std::io::Write;
 use std::path::PathBuf;
 
 pub const KEEP_DAYS: i64 = 45;
+const DEAR: &str = "Außerhalb deiner Preisgrenzen";
+const FAR: &str = "Zu weit weg, kein Versand";
 const KEEP_ADS: usize = 8000;
 /// Fewer comparable ads than this: still learning.
 const LEARNED: usize = 25;
 pub const OK: f64 = 30.0;
 pub const GUT: f64 = 52.0;
 const KRASS: f64 = 75.0;
+/// More than this nobody has to look through.
+pub const TOP: usize = 3;
+/// What nobody took for so long has a catch.
+pub const STALE: i64 = 21 * 86_400;
+/// So far below what the model brings a price is worth a thorough look; the asking price is seldom the last word.
+const NEAR: f64 = 0.78;
 /// "Zu verschenken" is a shelf of its own, whatever the thing is.
 pub const GIVEAWAY: u32 = 192;
 
@@ -59,6 +68,8 @@ pub struct Watch {
     pub not: Vec<String>,
     pub price_min: Option<u32>,
     pub price_max: Option<u32>,
+    /// Came out this year or later.
+    pub year_min: Option<u32>,
     pub radius_km: Option<u32>,
     pub shipping: bool,
     pub defects: bool,
@@ -90,7 +101,7 @@ impl Default for Watch {
     fn default() -> Self {
         Watch {
             id: 0, name: String::new(), query: String::new(), active: true, must: vec![], not: vec![], price_min: None, price_max: None,
-            radius_km: None, shipping: true, defects: false, commercial: true, level: "gut".into(), wish: String::new(), category: None, created: 0,
+            year_min: None, radius_km: None, shipping: true, defects: false, commercial: true, level: "gut".into(), wish: String::new(), category: None, created: 0,
             learned: 0, swept: 0, every: 0, last: None, next: 0, turn: 0, crowded: false,
         }
     }
@@ -159,6 +170,16 @@ pub struct Ad {
     /// Why it does not belong to the search.
     pub out: Option<String>,
     // what we make of it
+    /// Which one it is, when it came out (0: unknown) and what exactly that brings second hand.
+    pub model: String,
+    pub year: u32,
+    pub resale: Option<u32>,
+    /// What to do with it as long as nobody thorough has looked: nothing, find out what it is, look at it now.
+    pub lead: u8,
+    /// Known to the list and far below its price: worth a call even if nobody can look.
+    pub sure: bool,
+    /// Good, recent and far below what exactly this brings, says who looked at it thoroughly.
+    pub banger: bool,
     pub fits: bool,
     pub fair: Option<f64>,
     pub low: Option<f64>,
@@ -172,6 +193,7 @@ pub struct Ad {
 }
 
 impl Ad {
+    /// By the numbers alone, for when nobody takes a second look; otherwise see `State::grade`.
     pub fn grade(&self) -> &'static str {
         match self.score {
             _ if !self.fits => "normal",
@@ -253,6 +275,10 @@ pub struct State {
     pub typos: HashMap<(u32, String), i64>,
     /// How far the way through everything that already stands there has got.
     pub sweep: HashMap<u32, Sweep>,
+    /// Which models are good, by search.
+    pub books: HashMap<u32, Book>,
+    /// What is asked for them: search, model, inches.
+    asks: HashMap<(u32, String, u32), Vec<u32>>,
 }
 
 impl State {
@@ -267,7 +293,7 @@ impl State {
             settings: saved.settings, watches: saved.watches, last_id: saved.last_id, ads: HashMap::new(), markets: HashMap::new(), vague: HashMap::new(),
             // higher than anything an open page has seen before a restart
             rev: when::now() as u64, dir, log: None, last_scan: None, blocked_until: None, refusals: 0, offline: false, judged: false, scans: (0, 0),
-            asked: HashMap::new(), looked: HashMap::new(), spare: 0, spares: 0, typos: HashMap::new(), sweep: HashMap::new(),
+            asked: HashMap::new(), looked: HashMap::new(), spare: 0, spares: 0, typos: HashMap::new(), sweep: HashMap::new(), books: HashMap::new(), asks: HashMap::new(),
         };
         // a half-written last line (power cut) is skipped
         for line in fs::read_to_string(s.dir.join("ads.jsonl")).unwrap_or_default().lines() {
@@ -275,32 +301,28 @@ impl State {
                 s.ads.insert((ad.watch, ad.id), ad);
             }
         }
-        // a newer magpie may judge differently; nothing is written before `tidy`
+        s.books = fs::read(s.dir.join("books.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+        // first throw away, then think
+        s.prune();
+        // a newer magpie may judge differently; nothing is written before `write`
         for id in s.watches.iter().map(|w| w.id).collect::<Vec<_>>() {
             s.learn(id);
             s.rate_all(id);
         }
-        s.tidy()?;
+        s.write()?;
         Ok(s)
     }
 
     /// Forgets old ads and writes the file anew. At start and once a day.
     pub fn tidy(&mut self) -> std::io::Result<()> {
-        let since = when::now() - KEEP_DAYS * 86_400;
-        let ids: Vec<u32> = self.watches.iter().map(|w| w.id).collect();
-        let kept = |a: &Ad| matches!(a.status.as_str(), "saved" | "contacted");
-        self.ads.retain(|k, a| ids.contains(&k.0) && (a.t >= since || kept(a)));
-        for id in ids {
-            let mut mine: Vec<(bool, i64, u64)> = self.ads.values().filter(|a| a.watch == id && !kept(a)).map(|a| (a.fits, a.t, a.id)).collect();
-            if mine.len() > KEEP_ADS {
-                // what does not fit goes first, then what is oldest
-                mine.sort_unstable();
-                for (.., ad) in &mine[..mine.len() - KEEP_ADS] {
-                    self.ads.remove(&(id, *ad));
-                }
-            }
+        self.prune();
+        for id in self.watches.iter().map(|w| w.id).collect::<Vec<_>>() {
             self.learn(id);
         }
+        self.write()
+    }
+
+    fn write(&mut self) -> std::io::Result<()> {
         let mut out = Vec::new();
         for a in self.ads.values() {
             serde_json::to_writer(&mut out, a)?;
@@ -310,6 +332,25 @@ impl State {
         self.replace("ads.jsonl", &out)?;
         self.log = Some(fs::OpenOptions::new().append(true).open(self.dir.join("ads.jsonl"))?);
         Ok(())
+    }
+
+    fn prune(&mut self) {
+        let since = when::now() - KEEP_DAYS * 86_400;
+        let ids: Vec<u32> = self.watches.iter().map(|w| w.id).collect();
+        let kept = |a: &Ad| matches!(a.status.as_str(), "saved" | "contacted");
+        // too dear or too far away, but the real thing: its price is still worth knowing
+        let real = |a: &Ad| a.out.as_deref().is_some_and(|o| o == DEAR || o == FAR);
+        self.ads.retain(|k, a| ids.contains(&k.0) && (a.t >= since || kept(a)));
+        for id in ids {
+            let mut mine: Vec<(bool, bool, i64, u64)> = self.ads.values().filter(|a| a.watch == id && !kept(a)).map(|a| (a.fits, real(a), a.t, a.id)).collect();
+            if mine.len() > KEEP_ADS {
+                // what is something else goes first, then what does not fit, then what is oldest
+                mine.sort_unstable();
+                for (.., ad) in &mine[..mine.len() - KEEP_ADS] {
+                    self.ads.remove(&(id, *ad));
+                }
+            }
+        }
     }
 
     fn replace(&self, name: &str, data: &[u8]) -> std::io::Result<()> {
@@ -327,6 +368,18 @@ impl State {
         if let Err(e) = serde_json::to_vec_pretty(&s).map_err(Into::into).and_then(|b| self.replace("magpie.json", &b)) {
             eprintln!("could not save: {e}");
         }
+    }
+
+    /// A new list of good models: everything is seen with other eyes.
+    pub fn shelve(&mut self, id: u32, book: Book) {
+        self.books.insert(id, book);
+        self.books.retain(|id, _| self.watches.iter().any(|w| w.id == *id));
+        if let Err(e) = serde_json::to_vec(&self.books).map_err(Into::into).and_then(|b| self.replace("books.json", &b)) {
+            eprintln!("could not save the models: {e}");
+        }
+        self.learn(id);
+        self.rate_all(id);
+        self.rev += 1;
     }
 
     /// Keeps an ad, in memory and on disk.
@@ -401,6 +454,49 @@ impl State {
         }
         self.markets.insert(id, Market::of(sure.into_iter().map(|x| x.1).collect()));
         self.vague.insert(id, Market::of(both));
+        // the same model in the same size, as others offer it
+        self.asks.retain(|k, _| k.0 != id);
+        let Some((w, book)) = self.watch(id).zip(self.books.get(&id)) else { return };
+        let mut asks: HashMap<(u32, String, u32), Vec<u32>> = HashMap::new();
+        for a in self.ads.values().filter(|a| a.watch == id && !a.broken() && !a.aside && something_else(w, a, main).is_none()) {
+            if let (Some(Known::Good(i)), Some(p)) = (book.find(&a.title, &a.text), a.price.filter(|p| *p >= 20)) {
+                asks.entry((id, book.models[i].name.clone(), size(w, a).unwrap_or(0))).or_default().push(p);
+            }
+        }
+        self.asks.extend(asks);
+    }
+
+    /// What the list says about an ad: its model, if it knows it, and what that brings.
+    fn known(&self, w: &Watch, a: &Ad) -> (Option<Known>, Option<u32>) {
+        let Some(book) = self.books.get(&w.id) else { return (None, None) };
+        let form: Vec<&str> = a.details.iter().map(|d| d.1.as_str()).collect();
+        let known = book.find(&a.title, &format!("{} {}", form.join(" "), a.text)).map(|k| match k {
+            Known::Good(i) if w.year_min.is_some_and(|y| (1..y).contains(&book.models[i].year)) => Known::Old,
+            k => k,
+        });
+        let used = match known {
+            Some(Known::Good(i)) => book.used(i, size(w, a)).and_then(|told| {
+                // where we look only up to a price we do not see what the dearer ones cost
+                let whole = w.price_max.is_none_or(|m| f64::from(told) < 0.9 * f64::from(m));
+                let asked = self.asks.get(&(w.id, book.models[i].name.clone(), size(w, a).unwrap_or(0))).filter(|_| whole).cloned().unwrap_or_default();
+                book::resale(asked, &[Some(told)])
+            }),
+            _ => None,
+        };
+        (known, used)
+    }
+
+    /// Too old for this search: the list says so, whoever looked, or the seller.
+    fn aged(&self, w: &Watch, a: &Ad, known: Option<Known>, look: Option<&eye::Look>) -> Option<String> {
+        let min = w.year_min?;
+        if known == Some(Known::Old) {
+            return Some("Alte oder schwache Baureihe".into());
+        }
+        if let Some(y) = look.map(|l| l.year).filter(|y| (1..min).contains(y)) {
+            return Some(format!("Zu alt, von {y}"));
+        }
+        // a list knows better than a seller who names the year of something else
+        words::made(&format!("{} {}", a.title, a.text)).filter(|y| *y < min && !matches!(known, Some(Known::Good(i)) if self.books[&w.id].models[i].year > 0)).map(|y| format!("Zu alt, von {y}"))
     }
 
     /// The shelf the thing usually stands on: chosen, or where more than half of the ads are.
@@ -408,7 +504,8 @@ impl State {
         if w.category.is_some() {
             return w.category;
         }
-        most(self.markets.get(&w.id)?.samples.iter().map(|s| s.category))
+        let m = self.markets.get(&w.id)?;
+        *m.main.get_or_init(|| most(m.samples.iter().map(|s| s.category)))
     }
 
     /// Where bargains are: from almost nothing to well below what most cost. None while the prices are not known.
@@ -500,21 +597,44 @@ impl State {
 
     pub fn rate_all(&mut self, id: u32) {
         let ids: Vec<u64> = self.ads.values().filter(|a| a.watch == id).map(|a| a.id).collect();
+        // who has the same title, once for all instead of once for each
+        let mut twins: HashMap<String, Vec<(u32, u64)>> = HashMap::new();
+        for a in self.ads.values() {
+            twins.entry(a.title.clone()).or_default().push((a.watch, a.id));
+        }
         for ad in ids {
-            self.rate(id, ad);
+            self.judge(id, ad, Some(&twins));
         }
     }
 
     /// Makes up its mind about one ad.
     pub fn rate(&mut self, id: u32, ad: u64) {
+        self.judge(id, ad, None);
+    }
+
+    fn judge(&mut self, id: u32, ad: u64, twins: Option<&HashMap<String, Vec<(u32, u64)>>>) {
         let Some(mut a) = self.ads.get(&(id, ad)).cloned() else { return };
         let Some(w) = self.watch(id) else { return };
         let now = when::now();
         a.reasons.clear();
         let ai = self.seen(&a).cloned();
-        let verdict = fits(w, &a, self.km(&a), self.category(w)).and_then(|v| match &ai {
+        let (known, told) = self.known(w, &a);
+        let good = match known {
+            Some(Known::Good(i)) => self.books[&id].models.get(i),
+            _ => None,
+        };
+        // who looked knows it better than words
+        let named = ai.as_ref().filter(|l| !l.model.is_empty());
+        a.model = named.map(|l| l.model.clone()).or(good.map(|m| m.name.clone())).unwrap_or_default();
+        a.year = named.map(|l| l.year).filter(|y| *y > 0).or(good.map(|m| m.year)).unwrap_or(0);
+        // who had a thorough look knows its state, the list is careful: the truth is in between
+        a.resale = match (told, named.and_then(|l| Some((l.used?, l.judge)))) {
+            (Some(t), Some((u, true))) => Some(u32::midpoint(t, u)),
+            (told, look) => book::resale(vec![], &[told, look.map(|l| l.0)]),
+        };
+        let verdict = fits(w, &a, self.km(&a), self.category(w), good.is_some()).and_then(|v| match &ai {
             Some(l) if l.rejects(w) => Err(format!("{}{}", eye::SAYS, l.line)),
-            _ => Ok(v),
+            l => self.aged(w, &a, known, l.as_ref()).map_or(Ok(v), Err),
         });
         a.fits = verdict.is_ok();
         a.slip = verdict.as_ref().ok().and_then(|_| slip(w, &a, self.category(w)));
@@ -539,10 +659,11 @@ impl State {
         };
         let me = Sample::new(a.id, &a.title, &a.text, a.category, asked.unwrap_or(0), a.t, a.broken(), worth::is_screen(a.category, &w.query));
         let market = if vague(w, &a) && !ai.as_ref().is_some_and(eye::Look::confirms) { self.vague.get(&id) } else { self.markets.get(&id) };
-        let mut guess = market.and_then(|m| m.worth(&me, now));
+        // most ads are something else: what that would be worth nobody asks
+        let mut guess = market.filter(|_| a.fits).and_then(|m| m.worth(&me, now));
         // games, docks and brushes stand on another shelf and cost a fraction of the thing
         let main = self.category(w).filter(|c| *c != a.category);
-        let usual = main.and_then(|c| market?.overview(Some(c))).map(|o| f64::from(o.1));
+        let usual = main.filter(|_| guess.is_some()).and_then(|c| market?.overview(Some(c))).map(|o| f64::from(o.1));
         let small = usual.zip(guess.as_ref()).zip(asked).is_some_and(|((u, g), p)| g.fair < 0.35 * u && f64::from(p) < 0.2 * u);
         let flaw = words::flaw(&a.title, &a.text).filter(|_| !me.broken);
         if let Some((what, left)) = flaw {
@@ -553,6 +674,32 @@ impl State {
                 a.reasons.push((false, if left < 0.6 { format!("Makel im Text: {what}. Marktpreis dafür halbiert") } else { format!("Im Text: {what}") }));
             }
         }
+        // this very model beats everything that only looks alike
+        if let Some(r) = a.resale {
+            let r = f64::from(r) * flaw.map_or(1.0, |f| f.1);
+            let own = guess.take().unwrap_or_default();
+            guess = Some(worth::Worth { fair: r, low: 0.85 * r, high: 1.15 * r, confidence: own.confidence.max(0.8), ..own });
+        }
+        // what is to be done with it, and is it one of the few?
+        let far = |share: f64| asked.zip(a.resale).is_some_and(|(p, r)| f64::from(p) <= share * f64::from(r) * flaw.map_or(1.0, |f| f.1));
+        let done = ai.as_ref().is_some_and(|l| l.judge);
+        a.lead = match &ai {
+            _ if !a.fits || done || asked.is_none() => 0,
+            // hardly half of what it takes it to be worth, and not sure which one it is: that has to be found out
+            Some(l) if l.verdict != "no" && (l.model.is_empty() || l.year == 0) && asked.zip(l.used).is_some_and(|(p, u)| 2 * p <= u) => 2,
+            // found out what it is: only what is good and cheap goes on to the more thorough one
+            Some(l) => 2 * u8::from(l.verdict != "no" && !l.model.is_empty() && l.points.is_none_or(|p| p >= 6) && far(NEAR)),
+            None if a.resale.is_some() => 2 * u8::from(far(NEAR)),
+            // dearer than anything good is a bargain at
+            None => u8::from(self.books.get(&id).and_then(|b| b.most(size(w, &a))).is_none_or(|m| asked.is_some_and(|p| f64::from(p) <= book::STEAL * f64::from(m)))),
+        };
+        // for next to nothing it is mostly its boards or a cracked one: that has to be seen first
+        a.sure = a.lead == 2 && ai.is_none() && good.is_some_and(|m| m.year > 0) && far(book::STEAL) && !far(0.3);
+        a.banger = a.fits && done && far(book::STEAL) && ai.as_ref().is_some_and(|l| {
+            l.verdict == "good" && l.problem == "none" && !l.model.is_empty() && l.points.is_some_and(|p| p >= 8) && w.year_min.is_none_or(|y| l.year >= y)
+                // nearly the price of a new one: then better a new one
+                && l.new.is_none_or(|n| asked.is_some_and(|p| f64::from(p) <= 0.6 * f64::from(n)))
+        });
         a.score = 0.0;
         (a.fair, a.low, a.high, a.basis, a.confidence) = (None, None, None, 0.0, 0.0);
         a.similar.clear();
@@ -601,10 +748,11 @@ impl State {
         }
 
         // one text in several towns: the classic of stolen ads
-        let copies: HashSet<&str> = if a.text.len() > 80 {
-            self.ads.values().filter(|b| b.id != a.id && b.plz != a.plz && b.title == a.title && b.text.get(..80) == a.text.get(..80)).map(|b| b.plz.as_str()).collect()
-        } else {
-            HashSet::new()
+        let copy = |b: &&Ad| b.id != a.id && b.plz != a.plz && b.title == a.title && b.text.get(..80) == a.text.get(..80);
+        let copies: HashSet<&str> = match twins {
+            _ if a.text.len() <= 80 => HashSet::new(),
+            Some(t) => t.get(&a.title).into_iter().flatten().filter_map(|k| self.ads.get(k)).filter(copy).map(|b| b.plz.as_str()).collect(),
+            None => self.ads.values().filter(copy).map(|b| b.plz.as_str()).collect(),
         };
         let detail = a.seller.as_ref().map(|s| site::Detail {
             text: a.text.clone(), pictures: a.pictures, direct_buy: a.direct_buy, since: s.since.clone(), badges: s.badges.clone(), commercial: s.commercial,
@@ -630,13 +778,62 @@ impl State {
             }
         }
         // must be 4K, but nothing says so: then only the second look can vouch for it
-        if a.checked.is_some() && a.fits && self.watch(id).is_some_and(|w| sharp_only(w, &a)) && words::uhd(&a.title, &a.text).is_none() {
+        if a.checked.is_some() && a.fits && good.is_none() && self.watch(id).is_some_and(|w| sharp_only(w, &a)) && words::uhd(&a.title, &a.text).is_none() {
             a.reasons.push((false, "4K steht nirgends".into()));
             if self.seen(&a).is_some_and(|l| l.points.is_none_or(|p| p < 7)) {
                 a.score = a.score.min(25.0);
             }
         }
         self.put(a);
+    }
+
+    /// Good enough to be shown and told. With a second look that is only the few it found; without one the numbers decide.
+    pub fn grade(&self, a: &Ad) -> &'static str {
+        match self.judged {
+            true if a.banger && a.fits && a.risk < risk::HIGH => "krass",
+            true => "normal",
+            false => a.grade(),
+        }
+    }
+
+    /// Is it as good as this search wants it before it calls?
+    pub fn good_for(&self, w: &Watch, a: &Ad) -> bool {
+        match w.level.as_str() {
+            "alles" => a.fits,
+            _ if self.judged => self.grade(a) == "krass" || a.sure && self.seen(a).is_none(),
+            _ => a.good_for(w),
+        }
+    }
+
+    /// How urgently its own page has to be read.
+    pub fn pull(&self, a: &Ad) -> f64 {
+        match a.lead {
+            _ if !self.judged => a.score,
+            _ if when::now() - a.dropped.unwrap_or(a.t) > STALE => 0.0,
+            2 => 100.0,
+            // the crowd that already stood there is gone through on the side
+            1 if when::now() - a.t < 86_400 => 50.0,
+            _ => 0.0,
+        }
+    }
+
+    /// The share of its price that stays with the buyer.
+    fn saved(a: &Ad) -> f64 {
+        a.price.or(a.free.then_some(0)).zip(a.resale).map_or(0.0, |(p, r)| 1.0 - f64::from(p) / f64::from(r))
+    }
+
+    /// The best of a search, never more than three and only real ones.
+    pub fn tops(&self, id: u32) -> Vec<&Ad> {
+        let now = when::now();
+        let mut v: Vec<&Ad> = self.ads.values().filter(|a| a.watch == id && self.gem(a) && now - a.dropped.unwrap_or(a.t) < STALE).collect();
+        // a doubtful seller has to be much better to get up here
+        let key = |a: &Ad| Self::saved(a) + self.seen(a).and_then(|l| l.points).map_or(0.0, f64::from) / 20.0 - if a.risk >= risk::WATCH { 0.3 } else { 0.0 };
+        v.sort_by(|a, b| key(b).total_cmp(&key(a)).then(b.id.cmp(&a.id)));
+        // the same thing put in twice takes one place only
+        let mut titles = HashSet::new();
+        v.retain(|a| titles.insert((words::tokens(&a.title), &a.plz)));
+        v.truncate(TOP);
+        v
     }
 
     /// The model's look at the ad as it is now.
@@ -676,38 +873,48 @@ impl State {
         let mut v = json!({
             "id": a.id, "watch": a.watch, "title": a.title, "text": a.text, "price": a.price, "old_price": a.old_price, "vb": a.vb, "free": a.free,
             "shipping": a.shipping, "direct_buy": a.direct_buy, "plz": a.plz, "place": a.place, "km": self.km(a), "t": a.t, "seen": a.seen, "url": a.url(),
-            "image": a.image, "fair": whole(a.fair), "low": whole(a.low), "high": whole(a.high), "off": off, "score": a.score.round() as u32,
-            "grade": a.grade(), "basis": a.basis.round() as u32, "confidence": a.confidence, "risk": a.risk,
+            "image": a.image, "fair": whole(a.fair), "low": whole(a.low), "high": whole(a.high), "off": off, "score": self.points(a).round() as u32,
+            "grade": self.grade(a), "basis": a.basis.round() as u32, "confidence": a.confidence, "risk": a.risk,
             "risk_level": if a.risk >= risk::HIGH { "high" } else if a.risk >= risk::WATCH { "watch" } else { "low" },
             "reasons": reasons, "seller": a.seller, "status": a.status, "sent": a.sent, "said": a.said, "gone": a.gone, "out": a.out, "alerted": a.alerted, "news": a.alerted || a.tell, "why": self.why(a), "offers": offers, "similar": similar,
         });
-        v["ai"] = self.seen(a).map(|l| json!({"verdict": l.verdict, "problem": l.problem, "line": l.line, "ask": l.ask, "by": eye::name(&l.by), "points": l.points, "used": l.used})).into();
+        (v["model"], v["year"], v["resale"]) = (json!(a.model), json!((a.year > 0).then_some(a.year)), json!(a.resale));
+        v["ai"] = self.seen(a).map(|l| json!({"verdict": l.verdict, "problem": l.problem, "line": l.line, "ask": l.ask, "by": eye::name(&l.by), "points": l.points, "used": l.used, "new": l.new})).into();
         v
     }
 
     /// Far below what it usually costs, still to be had, and whoever takes the second look has seen it.
     fn gem(&self, a: &Ad) -> bool {
-        a.grade() == "krass" && a.status != "hidden" && !a.gone && a.risk < risk::HIGH && (!self.judged || self.seen(a).is_some())
+        self.grade(a) == "krass" && a.status != "hidden" && !a.gone && a.risk < risk::HIGH
     }
 
-    /// Belongs on the list of deals. With a second look that is only what it found good: "cheap" alone is mostly old stuff.
+    /// 0 to 100 as shown. With a second look nothing but a real one gets into the upper quarter.
+    fn points(&self, a: &Ad) -> f64 {
+        match self.judged {
+            false => a.score,
+            true if self.grade(a) == "krass" => 75.0 + 25.0 * ((Self::saved(a) - (1.0 - book::STEAL)) / 0.4).clamp(0.0, 1.0),
+            true => a.score.min(OK - 1.0),
+        }
+    }
+
+    /// Belongs on the list of deals, by the numbers.
     fn listed(&self, a: &Ad) -> bool {
-        a.fits && a.score >= OK && a.status != "hidden" && !a.gone && (!self.judged || self.seen(a).is_some_and(|l| l.points.is_none_or(|p| p >= 6)))
+        a.fits && a.score >= OK && a.status != "hidden" && !a.gone
     }
 
     /// Looks like a deal, but nobody has looked at it yet.
     fn waits(&self, a: &Ad) -> bool {
-        self.judged && a.fits && a.score >= OK && a.status != "hidden" && !a.gone && self.seen(a).is_none()
-    }
-
-    /// How far up the list. What nobody has looked at comes after everything that somebody has.
-    fn rank(&self, a: &Ad) -> f64 {
-        if self.judged && a.out.is_none() && self.seen(a).is_none() { a.score / 2.0 - 100.0 } else { a.score }
+        a.lead == 2 && self.judged && self.pull(a) > 0.0 && a.status != "hidden" && !a.gone
     }
 
     /// In one line: what puts it where it is.
     fn why(&self, a: &Ad) -> String {
         let look = self.seen(a);
+        if self.judged && let Some((p, r)) = a.price.or(a.free.then_some(0)).zip(a.resale).filter(|_| !a.model.is_empty()) {
+            let year = if a.year > 0 { format!(" von {}", a.year) } else { String::new() };
+            let new = look.and_then(|l| l.new).map_or(String::new(), |n| format!(", neu {n} €"));
+            return format!("{}{year}: {p} € statt {r} € gebraucht{new}", a.model);
+        }
         // the same choice as on the page: where there is little to compare with, the model knows better
         let usual = look.and_then(|l| l.used).filter(|_| a.confidence < 0.4).map(f64::from).or(a.fair);
         let mut out = Vec::new();
@@ -726,12 +933,16 @@ impl State {
     }
 
     pub fn gems(&self) -> usize {
-        self.ads.values().filter(|a| self.gem(a)).map(|a| a.id).collect::<HashSet<_>>().len()
+        let all: HashSet<u64> = if self.judged { self.watches.iter().flat_map(|w| self.tops(w.id)).map(|a| a.id).collect() } else { self.ads.values().filter(|a| self.gem(a)).map(|a| a.id).collect() };
+        all.len()
     }
 
     pub fn deals(&self, watch: Option<u32>, view: &str, best: bool, limit: usize) -> Value {
         let now = when::now();
+        // no more than the few best of every search, and nothing to fill up with
+        let few: Option<HashSet<(u32, u64)>> = (self.judged && !matches!(view, "saved" | "all" | "out")).then(|| self.watches.iter().flat_map(|w| self.tops(w.id)).map(|a| (a.watch, a.id)).collect());
         let wanted = |a: &&Ad| match view {
+            _ if few.is_some() => few.as_ref().is_some_and(|f| f.contains(&(a.watch, a.id))),
             "saved" => matches!(a.status.as_str(), "saved" | "contacted"),
             "krass" => self.gem(a),
             "top" => a.fits && a.status != "hidden" && !a.gone && a.risk < risk::HIGH && (a.price.is_some() || a.free),
@@ -746,7 +957,7 @@ impl State {
         // one ad found by two searches is one deal
         let mut seen = HashSet::new();
         if best {
-            v.sort_by(|a, b| self.rank(b).total_cmp(&self.rank(a)));
+            v.sort_by(|a, b| self.points(b).total_cmp(&self.points(a)));
         }
         let mut limit = limit;
         if view == "top" {
@@ -754,13 +965,13 @@ impl State {
             let key = |a: &Ad| {
                 let points = self.seen(a).and_then(|l| l.points).unwrap_or(0);
                 let saved = a.price.zip(a.fair).map_or(0.0, |(p, f)| 1.0 - f64::from(p) / f);
-                self.rank(a) - if a.risk >= risk::WATCH { 30.0 } else { 0.0 } + f64::from(points) / 10.0 + saved / 10.0
+                self.points(a) - if a.risk >= risk::WATCH { 30.0 } else { 0.0 } + f64::from(points) / 10.0 + saved / 10.0
             };
             v.sort_by(|a, b| key(b).total_cmp(&key(a)));
             // the same thing put in twice takes one place only
             let mut titles = HashSet::new();
             v.retain(|a| titles.insert((words::tokens(&a.title), a.price, &a.plz)));
-            limit = limit.min(3);
+            limit = limit.min(TOP);
         }
         v.retain(|a| seen.insert(a.id));
         json!({"deals": v.into_iter().take(limit).map(|a| self.deal(a)).collect::<Vec<_>>()})
@@ -774,12 +985,16 @@ impl State {
         let (mut today, mut hits, mut waiting) = (0, 0, 0);
         for a in self.ads.values().filter(|a| a.watch == w.id && a.fits) {
             today += u32::from(when::day(a.t) == day);
-            hits += u32::from(self.listed(a));
+            hits += u32::from(!self.judged && self.listed(a));
             waiting += u32::from(self.waits(a));
         }
+        if self.judged {
+            hits = self.tops(w.id).len() as u32;
+        }
+        let book = self.books.get(&w.id).map(|b| json!({"made": b.made, "models": b.models.len(), "old": b.old.len()}));
         let market = m.overview(self.category(w)).map(|(n, median, low, high, all)| json!({"n": n, "median": median, "low": low, "high": high, "hist": hist(&all)}));
         json!({
-            "id": w.id, "name": w.name, "query": w.query, "active": w.active, "must": w.must, "not": w.not, "price_min": w.price_min, "price_max": w.price_max,
+            "id": w.id, "name": w.name, "query": w.query, "active": w.active, "must": w.must, "not": w.not, "price_min": w.price_min, "price_max": w.price_max, "year_min": w.year_min, "book": book,
             "radius_km": w.radius_km, "shipping": w.shipping, "defects": w.defects, "commercial": w.commercial, "level": w.level, "wish": w.wish,
             "category": w.category.map(|c| json!({"id": c, "name": category_name(c)})), "categories": shelves, "every_s": w.every, "last_scan": w.last,
             "next_scan": w.active.then_some(w.next), "learning": m.samples.len() < LEARNED, "error": null, "market": market, "today": today, "hits": hits, "waiting": waiting,
@@ -808,6 +1023,11 @@ impl State {
             "settings": self.settings, "watches": self.watches.iter().map(|w| self.watch_view(w)).collect::<Vec<_>>(),
         })
     }
+}
+
+/// Inches of a screen; other things have no size here.
+fn size(w: &Watch, a: &Ad) -> Option<u32> {
+    worth::is_screen(a.category, &w.query).then(|| words::inches(&a.title, true).or_else(|| words::inches(&a.text, true))).flatten()
 }
 
 /// The category more than half of the ads are in.
@@ -889,7 +1109,8 @@ fn slip(w: &Watch, a: &Ad, main: Option<u32>) -> Option<String> {
 }
 
 /// Why it does not belong here. Otherwise 1, or less while a word may still stand in the part of the text we have not read.
-fn fits(w: &Watch, a: &Ad, km: Option<u32>, main: Option<u32>) -> Result<f64, String> {
+/// `named`: one of the models we are after, so it is the thing itself, whether the ad says so or not.
+fn fits(w: &Watch, a: &Ad, km: Option<u32>, main: Option<u32>, named: bool) -> Result<f64, String> {
     if let Some(why) = something_else(w, a, main) {
         return Err(why);
     }
@@ -900,7 +1121,7 @@ fn fits(w: &Watch, a: &Ad, km: Option<u32>, main: Option<u32>) -> Result<f64, St
         return Err("Gewerblicher Anbieter".into());
     }
     if a.price.is_some_and(|p| w.price_max.is_some_and(|m| p > m) || w.price_min.is_some_and(|m| p < m)) {
-        return Err("Außerhalb deiner Preisgrenzen".into());
+        return Err(DEAR.into());
     }
     let shelf = |c: u32| c == a.category || a.category == GIVEAWAY;
     if w.category.is_some_and(|c| !shelf(c)) {
@@ -908,7 +1129,7 @@ fn fits(w: &Watch, a: &Ad, km: Option<u32>, main: Option<u32>) -> Result<f64, St
     }
     let far = w.radius_km.zip(km).is_some_and(|(max, km)| km > max);
     if far && !(w.shipping && a.shipping) {
-        return Err("Zu weit weg, kein Versand".into());
+        return Err(FAR.into());
     }
     // "Typ: Rennräder", "Modell: iPhone 14": what the form says counts as said
     let form: Vec<&str> = a.details.iter().map(|d| d.1.as_str()).collect();
@@ -939,7 +1160,7 @@ fn fits(w: &Watch, a: &Ad, km: Option<u32>, main: Option<u32>) -> Result<f64, St
     // "Fernseher" on the television shelf needs no such word in the ad
     let given = |q: &str| main == Some(a.category) && !words::synonyms(q).is_empty() && !words::electric(q);
     let lacks = |way: &Vec<String>| way.iter().filter(|q| !matches!(q.as_str(), "zoll" | "gb" | "und" | "mit" | "fuer") && !given(q) && !there(q)).count();
-    let missing = words::ways(&w.query, at_home).iter().map(lacks).min().unwrap_or(0) + w.must.iter().filter(|m| !(is_4k(m) && a.category == 175) && !there(m)).count();
+    let missing = if named { 0 } else { words::ways(&w.query, at_home).iter().map(lacks).min().unwrap_or(0) } + w.must.iter().filter(|m| !(is_4k(m) && a.category == 175) && !there(m)).count();
     if missing > 0 && a.checked.is_some() {
         return Err("Deine Suchwörter fehlen".into());
     }
@@ -985,6 +1206,16 @@ mod tests {
         }
     }
 
+    /// How long a start takes: MAGPIE_LOAD=<copy of a data folder> cargo test --release start_takes -- --ignored --nocapture
+    #[test]
+    #[ignore = "needs a copy of real data"]
+    fn start_takes() {
+        let t = std::time::Instant::now();
+        let s = State::load(std::env::var("MAGPIE_LOAD").unwrap().into()).unwrap();
+        let sum = s.ads.values().map(|a| a.score + f64::from(a.lead) + f64::from(a.resale.unwrap_or(0)) + a.fair.unwrap_or(0.0)).sum::<f64>();
+        println!("{} ads in {:.1?}, fit {}, lead {}, banger {}, sum {sum:.3}", s.ads.len(), t.elapsed(), s.ads.values().filter(|a| a.fits).count(), s.ads.values().filter(|a| a.lead == 2).count(), s.ads.values().filter(|a| a.banger).count());
+    }
+
     #[test]
     fn belongs_or_not() {
         let w = Watch { query: "playstation 5".into(), ..Watch::default() };
@@ -993,15 +1224,15 @@ mod tests {
             ("PS5 Disc Edition", 279, true), ("Playstation 5 Slim", 279, true), ("PS 5 mit Controller", 279, true), ("PS5 wie neu", 305, true), ("PlayStation 4 mit 5 Spielen", 279, false),
             ("VW Tiguan 190 PS 5 Türen", 216, false), ("VW Golf 5 75PS", 216, false), ("Nintendo Switch", 279, false),
         ] {
-            assert_eq!(fits(&w, &ad(title, category), None, Some(279)).is_ok(), want, "{title}");
+            assert_eq!(fits(&w, &ad(title, category), None, Some(279), false).is_ok(), want, "{title}");
         }
         let bikes = Watch { query: "rennrad".into(), ..Watch::default() };
         let mut trek = ad("Trek Domane AL5", 217);
-        assert!(fits(&bikes, &trek, None, Some(217)).is_err());
+        assert!(fits(&bikes, &trek, None, Some(217), false).is_err());
         trek.details = vec![("Typ".into(), "Rennräder".into())];
-        assert!(fits(&bikes, &trek, None, Some(217)).is_ok());
+        assert!(fits(&bikes, &trek, None, Some(217), false).is_ok());
         trek.details.push(("Art".into(), "Zubehör".into()));
-        assert!(fits(&bikes, &trek, None, Some(217)).is_err());
+        assert!(fits(&bikes, &trek, None, Some(217), false).is_err());
         let car = Watch { query: "auto".into(), ..Watch::default() };
         assert!(something_else(&car, &ad("VW Polo", 216), Some(216)).is_none());
     }
@@ -1093,7 +1324,7 @@ mod bench {
             if std::env::var("MAGPIE_LOST").is_ok() {
                 for a in ads.values().filter(|a| a.watch == w.id && something_else(w, a, main).is_none() && main == Some(a.category)) {
                     let read = Ad { checked: Some(1), ..a.clone() };
-                    if fits(w, &read, None, main).is_err() {
+                    if fits(w, &read, None, main, false).is_err() {
                         println!("LOST {:<10} {:>6} {:<12} {}", w.name, a.price.unwrap_or(0), words::broken(&a.title, &a.text).unwrap_or("-words"), a.title);
                     }
                 }

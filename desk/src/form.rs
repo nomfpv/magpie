@@ -29,6 +29,7 @@ pub struct Search {
     wish: Entity<InputState>,
     least: Entity<InputState>,
     most: Entity<InputState>,
+    year: Entity<InputState>,
     radius: Entity<InputState>,
     everywhere: bool,
     shipping: bool,
@@ -83,13 +84,14 @@ impl Search {
             wish: field("tiefer Einstieg, für 1,80 m, kein Mountainbike", w.wish.clone(), window, cx),
             least: field("egal", number(w.price_min), window, cx),
             most: field("egal", number(w.price_max), window, cx),
+            year: field("egal", number(w.year_min), window, cx),
             radius: field("50", number(radius), window, cx),
             everywhere: radius.is_none(),
             shipping: w.shipping,
             defects: w.defects,
             commercial: w.commercial,
             active: w.active,
-            level: w.level.clone(),
+            level: if w.level == "alles" { "alles" } else { "gut" }.into(),
             category: w.category.as_ref().map(|c| c.id),
             market: watch.as_ref().and_then(|w| w.market.clone()).map(|m| Market { categories: w.categories.clone(), ..m }),
             looking: false,
@@ -160,7 +162,7 @@ impl Search {
         }
         let mut body = json!({
             "query": query, "must": say::words(&text(&self.must)), "not": say::words(&text(&self.not)),
-            "price_min": least, "price_max": most,
+            "price_min": least, "price_max": most, "year_min": whole(&self.year, "Das Baujahr")?,
             "radius_km": if self.everywhere { None } else { whole(&self.radius, "Der Umkreis")? },
             "shipping": self.shipping, "defects": self.defects, "commercial": self.commercial,
             "level": self.level, "category": self.category, "wish": text(&self.wish),
@@ -318,14 +320,14 @@ impl Render for Search {
                 .flex_col()
                 .gap(px(8.))
                 .child(small("Wann melden?"))
-                .child(choices().w_full().children([("krass", "Nur krasse"), ("gut", "Gute und krasse"), ("alles", "Alles Passende")].map(|(id, name)| {
+                .child(choices().w_full().children([("gut", "Nur bei den Besten"), ("alles", "Alles Passende")].map(|(id, name)| {
                     choice(id, level == id).flex_1().h(px(31.)).child(name).on_click(cx.listener(move |f, _, _, cx| {
                         f.level = id.into();
                         cx.notify();
                     }))
                 })))
                 .into_any_element(),
-            div().flex().flex_wrap().gap(px(12.)).child(labelled("Preis ab", &self.least)).child(labelled("Preis bis", &self.most)).when(!self.everywhere, |b| b.child(labelled("Umkreis in km", &self.radius))).into_any_element(),
+            div().flex().flex_wrap().gap(px(12.)).child(labelled("Preis ab", &self.least)).child(labelled("Preis bis", &self.most)).child(labelled("Baujahr ab", &self.year)).when(!self.everywhere, |b| b.child(labelled("Umkreis in km", &self.radius))).into_any_element(),
             div().flex().flex_wrap().gap(px(12.)).child(labelled("Muss vorkommen, mit Komma getrennt", &self.must)).child(labelled("Darf nicht vorkommen", &self.not)).into_any_element(),
             labelled("Was dir wichtig ist, die KI liest es mit", &self.wish).into_any_element(),
             labelled("Name", &self.name).into_any_element(),
@@ -369,7 +371,6 @@ pub struct Settings {
     from: Entity<InputState>,
     to: Entity<InputState>,
     push: bool,
-    only_krass: bool,
     quiet: bool,
     startup: bool,
     line: Option<(String, bool)>,
@@ -410,7 +411,6 @@ impl Settings {
             from: field("23", k.quiet.map_or(23, |q| q.from).to_string(), window, cx),
             to: field("7", k.quiet.map_or(7, |q| q.to).to_string(), window, cx),
             push: k.push,
-            only_krass: k.only_krass,
             quiet: k.quiet.is_some(),
             startup: win::starts_with_windows(),
             line: None,
@@ -441,7 +441,7 @@ impl Settings {
             return cx.notify();
         };
         let body = json!({
-            "plz": plz, "radius_km": radius, "name": text(&self.name), "pickup": text(&self.pickup), "push": self.push, "only_krass": self.only_krass,
+            "plz": plz, "radius_km": radius, "name": text(&self.name), "pickup": text(&self.pickup), "push": self.push,
             "quiet": self.quiet.then(|| json!({ "from": from, "to": to })),
         });
         self.ask("PUT", "/api/settings", body, 20, cx, |s, answer, cx| {
@@ -533,12 +533,6 @@ impl Render for Settings {
                         s.push = *on;
                         cx.notify();
                     })))
-                    .when(self.push, |b| {
-                        b.child(toggle("only-krass", "Nur bei krassen Deals", self.only_krass, cx.listener(|s, on: &bool, _, cx| {
-                            s.only_krass = *on;
-                            cx.notify();
-                        })))
-                    })
                     .child(toggle("quiet", "Nachts still", self.quiet, cx.listener(|s, on: &bool, _, cx| {
                         s.quiet = *on;
                         cx.notify();
@@ -568,9 +562,14 @@ impl Render for Settings {
         if let Some(ai) = ai.filter(|a| a.able) {
             let eyes = ai.eyes.iter().map(|e| (e.id.clone(), e.name.clone(), e.ready)).chain([("off".into(), "Niemand".into(), true)]);
             let missing: Vec<String> = ai.eyes.iter().filter_map(|e| Some(format!("{}: {}", e.name, e.missing.as_ref()?))).collect();
-            let line = ai.line.clone().unwrap_or_else(|| missing.join(" · "));
+            let line = ai.line.clone().unwrap_or_else(|| {
+                if missing.is_empty() && let Some(s) = &ai.scout {
+                    return format!("{} sieht jede neue Anzeige an, die magpie nicht kennt (heute {} von höchstens {}). Nur was vielversprechend ist, kommt hierher: heute {} von höchstens {}.", s.name, s.today, s.per_day, ai.today, ai.per_day);
+                }
+                missing.join(" · ")
+            });
             parts.push(
-                group("Wer prüft Text und Fotos?")
+                group("Wer hat das letzte Wort?")
                     .child(choices().w_full().children(eyes.map(|(id, name, ready)| {
                         choice(SharedString::from(format!("ai-{id}")), who == id).flex_1().h(px(31.)).child(name).map(|b| {
                             if ready { b.on_click(cx.listener(move |s, _, _, cx| s.look_with(&id, cx))) } else { b.opacity(0.45).cursor_default() }

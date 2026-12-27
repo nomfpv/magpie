@@ -22,15 +22,14 @@
 <summary><b>Searching</b></summary>
 
 - A few words are enough; the usual price and some examples show up while you type
-- If you like: price, radius, shipping, words that must or must not be there, a category, broken things too, no shops
-- As many searches as you want, each with its own idea of what is worth a call: *Alles Passende*, *Gute* or *Nur krasse*
+- If you like: price, the year it came out, radius, shipping, words that must or must not be there, a category, broken things too, no shops
+- As many searches as you want; new ads are read about once a minute, day and night
 - Looks under other names as well ("PS5" is a PlayStation 5, a "Couch" is a sofa, a "Pedelec" is an e-bike, also when it was filed as a plain bicycle), and through the whole category
 - Asks for wrong spellings, too. The site finds only what is written, so nobody else sees the "Fehrnseher" or the "Playstaion 5"
 - Goes through everything that already stands near you, state by state, and again twice a day: the best one may be weeks old, and a price that fell stands nowhere at the top
-- The three best stand on top of every search, each with the reason why
-- *Krasse Deals* shows only the very best of all searches; if you like, the phone rings for nothing else
+- Shows three per search at most, each with the reason why. Nothing good there? Then the list stays empty
 - Looks again at good ones that were reserved, and tells you when they are free again
-- *Aussortiert* shows what was cheap but broke a rule, and which one, so you can see that nothing good got lost
+- *Aussortiert* shows what was cheap but too old, broken or something else, so you can see that nothing good got lost
 - Things on the wrong shelf still count, cars with "5" and "PS" in the title do not
 - Goes back over everything that came in while it was switched off, and looks again at ads whose price may drop
 
@@ -60,15 +59,17 @@
 <details>
 <summary><b>A second look by an AI, if you like</b></summary>
 
-- Reads the text and sees the photos of each deal before you are told: a projector screen is no TV, and that line on the panel is a crack
+- Looks up beforehand which models are good, when they came out and what they bring second hand, by size. So a new ad is judged in an instant: an old set is cheap because it is old, and that is no deal
+- Calls only for a good, recent model at least 30 % below what exactly that one brings, and well below a new one
+- Two at work: a quick one (Mistral 5 Flash) finds out what the unnamed ones are, "LG TV, 250 €", from the photos. A thorough one (you pick it) sees only what is promising and has the last word
+- Reads the text and sees the photos: a projector screen is no TV, and that line on the panel is a crack
 - Says in a sentence what the thing is and whether it is worth it, and what to ask the seller
-- Gives 0 to 10 points for how strong the offer is for you. An old set for 15 € is cheap, but no bargain
-- With it switched on, the list of deals shows only what it found good. What still waits for its look stands under *Alle*
-- Where there is hardly anything to compare with, its word counts for more than the numbers
+- No answer after 75 seconds? A known model far below its price rings anyway, marked as unchecked
+- Goes through what already stood there every three hours
 - Knows what matters to you, if you write it down: "no burn-in", "low step, for someone of 1.80 m"
 - Only what is certain takes an ad off the list, and then it is found under *Aussortiert*
 - Haiku and Sonnet may search the web for a model they do not know: what it is, its weak spots, what it costs used
-- You pick who looks: Mistral 5 Flash, Haiku 5.5, Sonnet 5.6 or nobody. While a key is missing, Mistral stands in. It runs for a few seconds per deal and is gone again (see [below](#a-second-look))
+- You pick who has the last word: Mistral 5 Flash, Haiku 5.5, Sonnet 5.6, or nobody, then only the prices count (see [below](#a-second-look))
 
 </details>
 
@@ -85,7 +86,7 @@
 <summary><b>Telling you</b></summary>
 
 - Sends each deal as JSON to an address of yours, which passes it on to your phone (see [below](#deals-on-your-phone))
-- Quiet hours, and never more than 15 an hour
+- Quiet hours, and never more than 10 an hour
 - The page works on a phone, too, and can be put on the home screen
 
 </details>
@@ -159,7 +160,7 @@ There is no login. Keep it on your own network and off the internet.
 | `MAGPIE_PUSH_CERT` | file with its certificate, if it signed that itself |
 | `MAGPIE_VIBE`, `MAGPIE_CLAUDE` | the programs `vibe` and `claude`, for the second look |
 | `MAGPIE_VIBE_KEY_FILE`, `MAGPIE_CLAUDE_KEY_FILE` | files with their keys |
-| `MAGPIE_AI_PER_DAY` | looks per day at most, `200` |
+| `MAGPIE_AI_PER_DAY` | quick looks per day at most, `800`; a sixteenth of that for the thorough one |
 | `MAGPIE_HAND_URL` | the sender next door |
 | `MAGPIE_HAND_TOKEN_FILE` | file with the token for it |
 | `MAGPIE_HAND_PORT` | port of its login window, `3133` |
@@ -195,7 +196,8 @@ Prices alone do not tell what a thing is. Let a model read the text and see the 
 docker build --target eye -t magpie .
 ```
 
-Then put a key into the data folder, one or both, and pick who looks in *Einstellungen*:
+Then put a key into the data folder, best both, and pick who has the last word in *Einstellungen*. The list of good models needs
+Claude, because it has to be looked up on the web:
 
 | | |
 |---|---|

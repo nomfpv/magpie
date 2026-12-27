@@ -20,7 +20,6 @@ const ROW: f32 = 88.;
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Base {
     All,
-    Krass,
     Watch(i64),
     Saved,
 }
@@ -99,7 +98,10 @@ impl Main {
         cx.observe_window_bounds(window, |m, window, cx| {
             let size = window.inner_window_bounds().get_bounds().size;
             if !window.is_maximized() {
-                m.store.update(cx, |s, _| (s.config.width, s.config.height) = (size.width.into(), size.height.into()));
+                // minimized it has no size worth keeping
+                if size.width > px(0.) && size.height > px(0.) {
+                    m.store.update(cx, |s, _| (s.config.width, s.config.height) = (size.width.into(), size.height.into()));
+                }
             }
         })
         .detach();
@@ -175,7 +177,6 @@ impl Main {
         let (watch, view) = match self.base {
             Base::All => (None, self.scope),
             Base::Watch(w) => (Some(w), self.scope),
-            Base::Krass => (None, "krass"),
             Base::Saved => (None, "saved"),
         };
         let best = self.store.read(cx).config.best;
@@ -184,7 +185,7 @@ impl Main {
         cx.spawn(async move |this, cx| {
             let (answer, top) = cx
                 .background_spawn(async move {
-                    let top = if view == "saved" { vec![] } else { api.deals(watch, "top", true).unwrap_or_default() };
+                    let top = if view != "deals" { vec![] } else { api.deals(watch, "top", true).unwrap_or_default() };
                     (api.deals(watch, view, best), top)
                 })
                 .await;
@@ -545,7 +546,6 @@ impl Main {
 
     fn side(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let watches = self.store.read(cx).state.as_ref().map(|s| s.watches.clone()).unwrap_or_default();
-        let krass = self.store.read(cx).state.as_ref().map_or(0, |s| s.krass);
         let listed = self.settings.is_none();
         let total = watches.iter().map(|w| w.hits).sum();
         let at = |b: Base| listed && self.base == b;
@@ -563,12 +563,8 @@ impl Main {
             .gap(px(2.))
             .child(button("new", Kind::Main, Some("plus"), "Neue Suche").w_full().mb(px(10.)).on_click(cx.listener(|m, _, w, cx| m.edit(None, w, cx))))
             .child(
-                self.entry("all", icon("layers", 16., ink(at(Base::All))).into_any_element(), "Alle Deals".into(), None, total, at(Base::All))
+                self.entry("all", icon("layers", 16., ink(at(Base::All))).into_any_element(), "Die Besten".into(), None, total, at(Base::All))
                     .on_click(cx.listener(|m, _, _, cx| m.go(Base::All, cx))),
-            )
-            .child(
-                self.entry("krass", icon("gem", 16., ink(at(Base::Krass))).into_any_element(), "Krasse Deals".into(), None, krass, at(Base::Krass))
-                    .on_click(cx.listener(|m, _, _, cx| m.go(Base::Krass, cx))),
             )
             .child(
                 self.entry("saved", icon("bookmark", 16., ink(at(Base::Saved))).into_any_element(), "Gemerkt".into(), None, 0, at(Base::Saved))
@@ -603,7 +599,6 @@ impl Main {
         let (best, now) = (s.config.best, s.now());
         let title: SharedString = match (self.base, &watch) {
             (Base::Saved, _) => "Gemerkt".into(),
-            (Base::Krass, _) => "Krasse Deals".into(),
             (Base::Watch(_), Some(w)) => w.name.clone().into(),
             (Base::Watch(_), None) => "Suche".into(),
             _ => "Alle Deals".into(),
@@ -656,8 +651,8 @@ impl Main {
                     .flex()
                     .items_center()
                     .gap(px(8.))
-                    .when(!matches!(self.base, Base::Saved | Base::Krass), |b| {
-                        b.child(choices().children([("deals", "Deals"), ("all", "Alle"), ("out", "Aussortiert")].map(|(id, name)| {
+                    .when(self.base != Base::Saved, |b| {
+                        b.child(choices().children([("deals", "Die Besten"), ("all", "Alle"), ("out", "Aussortiert")].map(|(id, name)| {
                             choice(id, scope == id).child(name).on_click(cx.listener(move |m, _, _, cx| m.set_scope(id, cx)))
                         })))
                     })
@@ -853,18 +848,13 @@ impl Main {
             (None, None) => ("Lade …".into(), String::new(), None),
             _ if !filter.is_empty() => (format!("Nichts passt zu „{filter}“"), "Der Filter durchsucht Titel, Text und Ort.".into(), Some(("Filter leeren", 1))),
             _ if self.base == Base::Saved => ("Noch nichts gemerkt".into(), "Drück s bei einem Deal, dann liegt er hier. Angeschriebene landen auch hier.".into(), None),
-            _ if !self.top.is_empty() && self.scope == "deals" => ("Mehr lohnt sich gerade nicht".into(), "Die besten drei stehen oben.".into(), Some(("Alle Anzeigen zeigen", 2))),
-            _ if self.base == Base::Krass => (
-                "Gerade nichts Krasses".into(),
-                "Hier landet nur, was weit unter dem üblichen Preis liegt und von der KI geprüft ist.".into(),
-                Some(("Alle Deals zeigen", 3)),
-            ),
+            _ if !self.top.is_empty() && self.scope == "deals" => ("Mehr lohnt sich gerade nicht".into(), String::new(), Some(("Alle Anzeigen zeigen", 2))),
             _ if self.scope == "deals" => (
-                "Gerade nichts Lohnendes".into(),
-                format!("magpie schaut {} nach und meldet sich.", every.map_or("weiter".to_string(), |e| format!("alle {}", say::short(e)))),
+                "Gerade nichts".into(),
+                format!("magpie schaut {} nach und klingelt, sobald ein gutes Modell weit unter seinem Gebrauchtpreis auftaucht.", every.map_or("weiter".to_string(), |e| format!("alle {}", say::short(e)))),
                 Some(("Alle Anzeigen zeigen", 2)),
             ),
-            _ if self.scope == "out" => ("Nichts aussortiert".into(), "Hier steht, was billig ist, aber an einer Regel gescheitert ist: Zubehör, defekt, zu weit weg.".into(), None),
+            _ if self.scope == "out" => ("Nichts aussortiert".into(), "Hier steht, was billig ist, aber zu alt, defekt, nur Zubehör oder zu weit weg.".into(), None),
             _ => ("Noch keine Anzeigen".into(), "Kommt nichts, sind die Regeln vielleicht zu streng.".into(), None),
         };
         div().flex_1().flex().flex_col().items_center().justify_center().gap(px(10.)).p(px(28.)).text_center().child(div().text_size(px(15.)).font_weight(FontWeight::SEMIBOLD).child(title)).child(div().max_w(px(340.)).text_color(c(DIM)).child(text)).when_some(
@@ -873,7 +863,6 @@ impl Main {
                 b.child(button("again", Kind::Plain, None, name).on_click(cx.listener(move |m, _, window, cx| match what {
                     0 => m.load(cx),
                     1 => m.filter.update(cx, |f, cx| f.set_value("", window, cx)),
-                    3 => m.go(Base::All, cx),
                     _ => m.set_scope("all", cx),
                 })))
             },
@@ -916,7 +905,8 @@ impl Main {
             })
             .when(d.gone, |b| b.child(div().text_color(c(RED)).child("Die Anzeige ist nicht mehr online.")))
             .children(rating(&d))
-            .child(scale(&d))
+            // what others ask says little once we know what this very model brings
+            .when(d.resale.is_none(), |b| b.child(scale(&d)))
             .child(self.message_block(&d, now, cx))
             .child(
                 div()
@@ -1119,18 +1109,57 @@ fn seller(d: &Deal, s: &crate::api::Seller) -> Div {
         .when(!s.badges.is_empty(), |b| b.child(small(s.badges.join(" · "))))
 }
 
+/// With a second look: which one it is, how old, and what exactly that costs elsewhere.
+fn verdict(d: &Deal) -> Div {
+    let word = match d.grade.as_str() {
+        "krass" => "Zuschlagen",
+        _ if d.out.is_some() => "Aussortiert",
+        _ if d.pending => "Noch nicht geprüft",
+        _ => "Lohnt sich nicht",
+    };
+    let saved = d.resale.filter(|r| *r > 0).map(|r| (r - d.price.unwrap_or(0), r)).filter(|s| s.0 > 0);
+    let model = if !d.model.is_empty() { Some(d.model.clone()) } else if d.pending { None } else { Some("nicht zu erkennen".into()) };
+    let facts = [
+        ("Modell", model),
+        ("Erschienen", d.year.map(|y| y.to_string())),
+        ("Gebraucht", d.resale.map(say::eur)),
+        ("Neu ähnlich", d.ai.as_ref().and_then(|l| l.new).map(say::eur)),
+        ("Du sparst", saved.map(|(less, r)| format!("{} ({} %)", say::eur(less), 100 * less / r))),
+    ];
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(9.))
+        .p(px(14.))
+        .rounded(px(7.))
+        .border_1()
+        .border_color(c(LINE_2))
+        .child(
+            div()
+                .flex()
+                .justify_between()
+                .items_baseline()
+                .child(div().text_size(px(16.)).font_weight(FontWeight::SEMIBOLD).text_color(c(grade_ink(d.sheen()))).child(word))
+                .when_some(d.ai.as_ref().and_then(|l| l.points), |b, p| b.child(mono().text_size(px(12.5)).text_color(c(SOFT)).child(format!("{p} von 10")))),
+        )
+        .children(facts.into_iter().filter_map(|(name, what)| Some(div().flex().justify_between().gap(px(14.)).child(small(name).flex_none()).child(div().min_w_0().text_right().child(what?)))))
+        .when_some(d.ai.as_ref(), |b, l| b.child(small(l.by.clone())).child(div().child(l.line.clone())))
+}
+
 /// How good it is, in a word, on a bar and in a sentence.
 fn rating(d: &Deal) -> Option<Div> {
+    // somebody took a second look, or will
+    if d.pending || d.ai.is_some() || !d.model.is_empty() {
+        return (d.risk_level != "high").then(|| verdict(d));
+    }
     let score = d.score.filter(|_| d.risk_level != "high" && (d.free || d.price.is_some()))?;
     let word = match d.grade.as_str() {
-        _ if d.pending => "Noch nicht geprüft",
         "krass" => "Krasser Deal",
         "gut" => "Guter Deal",
         "ok" => "Okayer Preis",
         _ => "Kein Deal",
     };
     let saved = d.usual().map(|u| (u - d.price.unwrap_or(0), u)).filter(|s| s.0 > 0);
-    let own = d.ai.as_ref().is_some_and(|l| l.used.is_some()) && d.usual() != d.fair;
     // the marks stand where "gut" and "krass" begin
     let mark = |at: f32| div().absolute().left(relative(at)).top(px(-2.)).h(px(11.)).w(px(1.)).bg(c(SOFT));
     let part = |w: f32, name: &'static str| div().w(relative(w)).flex().justify_center().child(small(name));
@@ -1164,14 +1193,8 @@ fn rating(d: &Deal) -> Option<Div> {
             )
             .child(div().flex().child(div().w(relative(0.3))).child(part(0.22, "okay")).child(part(0.23, "gut")).child(part(0.25, "krass")))
             .when_some(saved, |b, (less, usual)| {
-                let from = if own { "geschätzt von der KI, es gibt kaum Vergleichbares" } else { "nach ähnlichen Anzeigen" };
-                b.child(div().text_color(c(SOFT)).child(format!("{} billiger als üblich ({}, {from}).", say::eur(less), say::eur(usual))))
-            })
-            .when_some(d.ai.as_ref(), |b, l| {
-                let points = l.points.map(|p| format!(", {p} von 10")).unwrap_or_default();
-                b.child(small(format!("{}{points}", l.by))).child(div().child(l.line.clone()))
-            })
-            .when(d.pending, |b| b.child(div().text_color(c(DIM)).child("Bisher zählt nur der Preis. Die KI sieht sich die Anzeige noch an."))),
+                b.child(div().text_color(c(SOFT)).child(format!("{} billiger als üblich ({}, nach ähnlichen Anzeigen).", say::eur(less), say::eur(usual))))
+            }),
     )
 }
 
@@ -1254,8 +1277,13 @@ fn market(w: &Watch, now: i64) -> Div {
                 .when(!m.hist.is_empty(), |b| b.child(histogram(&m).flex_1())),
         )
         .child(div().flex().flex_wrap().gap(px(16.)).child(fact("schaut alle", say::short(w.every_s))).child(fact("nächstes Mal", next)).child(fact("heute neu", say::count(w.today))))
+        .when_some(w.book.filter(|b| b.models > 0), |b, x| {
+            let line = format!("Kennt {} gute Modelle mit Gebrauchtpreis und {} alte Reihen, die gleich rausfliegen.", say::count(x.models), say::count(x.old));
+            b.child(div().text_size(px(12.5)).text_color(c(DIM)).child(line))
+        })
         .when(w.waiting > 0, |b| {
-            b.child(div().text_size(px(12.5)).text_color(c(DIM)).child(format!("{} billige warten noch auf die KI. Bis dahin stehen sie nur unter „Alle“.", say::count(w.waiting))))
+            let line = if w.waiting == 1 { "Eine vielversprechende wird noch geprüft.".to_string() } else { format!("{} vielversprechende werden noch geprüft.", say::count(w.waiting)) };
+            b.child(div().text_size(px(12.5)).text_color(c(DIM)).child(line))
         })
         .when_some(w.sweep.filter(|_| w.active), |b, x| {
             let line = format!("Geht alles durch, was in deiner Nähe schon steht: {} von {} Bundesländern, {} Anzeigen gelesen.", x.places - x.left, x.places, say::count(x.read));

@@ -135,7 +135,8 @@ impl Render for Notice {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let n = self.deals.len();
         let title = match (n, self.deals.first()) {
-            (1, Some(d)) => format!("{} Deal", if d.grade == "krass" { "Krasser" } else { "Guter" }),
+            (1, Some(d)) if !d.model.is_empty() => d.model.clone(),
+            (1, _) => "Neuer Deal".into(),
             _ => format!("{n} neue Deals"),
         };
         let rows: Vec<_> = self.deals.iter().take(MOST).cloned().collect::<Vec<_>>().into_iter().map(|d| self.row(d, cx).into_any_element()).collect();
